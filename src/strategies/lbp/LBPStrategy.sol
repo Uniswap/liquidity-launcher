@@ -53,10 +53,23 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
     /// @notice The initializer registered to a poolId. Zeroed when the initializer is migrated.
     mapping(PoolId poolId => address initializer) public registeredPoolIds;
 
-    constructor(IPositionManager _positionManager, IPoolManager _poolManager, IDistributorFactory _initializerFactory) {
+    /// @inheritdoc ILBPStrategy
+    uint256 public immutable recoveryDelay;
+
+    /// @inheritdoc ILBPStrategy
+    mapping(ILBPInitializer initializer => uint256 recoveryTimestamp) public recoveryTimestamps;
+
+    constructor(
+        IPositionManager _positionManager,
+        IPoolManager _poolManager,
+        IDistributorFactory _initializerFactory,
+        uint256 _recoveryDelay
+    ) {
+        if (_recoveryDelay == 0) revert ZeroRecoveryDelay();
         positionManager = _positionManager;
         poolManager = _poolManager;
         initializerFactory = _initializerFactory;
+        recoveryDelay = _recoveryDelay;
     }
 
     /// @notice Initialize an LBP distribution.
@@ -146,7 +159,7 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
     }
 
     /// @notice Migrate the funds from the initializer and the reserve tokens to a v4 pool
-    /// @dev Best-effort migration path. Failures are caught by `migrate()` so reserves can be recovered.
+    /// @dev Best-effort path. Failures are caught by `migrate()`.
     function tryMigrate(ILBPInitializer initializer, MigratorParameters memory migrationParams, PoolKey memory key)
         external
     {
@@ -210,7 +223,7 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
         emit Migrated(initializer, key, sqrtPriceX96, plan);
     }
 
-    /// @notice Attempts to migrate the initializer and recovers the token reserves if it fails
+    /// @inheritdoc ILBPStrategy
     function migrate(ILBPInitializer initializer) external nonReentrant {
         // Migration opens its own PoolManager unlock, so a call from within an active unlock cannot mint
         // liquidity and would otherwise be forced into terminal recovery.
@@ -256,6 +269,13 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
 
         try this.tryMigrate(initializer, migrationParams, key) {}
         catch (bytes memory reason) {
+            // Recover only after the recipient requested it and the delay has passed.
+            // Until then this reverts and restores the reservation cleared above.
+            uint256 recoveryTimestamp = recoveryTimestamps[initializer];
+            if (recoveryTimestamp == 0 || block.timestamp < recoveryTimestamp) {
+                revert MigrationFailed(initializer, reason);
+            }
+
             address recipient = migrationParams.recipient;
             uint256 tokenReserves = migrationParams.reservedTokenAmountForLP;
 
@@ -266,7 +286,30 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
             _transferToken(token, recipient, tokenReserves);
 
             emit FundsRecovered(initializer, recipient, tokenReserves);
-            emit MigrationFailed(initializer, reason);
+        }
+    }
+
+    /// @inheritdoc ILBPStrategy
+    function requestRecovery(ILBPInitializer initializer) external {
+        if (poolManager.isUnlocked()) revert PoolManagerAlreadyUnlocked();
+
+        MigratorParameters storage migrationParams = _initializers[initializer];
+        uint64 migrationBlock = migrationParams.migrationBlock;
+        if (migrationBlock == 0) revert InitializerNotRegistered(initializer);
+        if (_getBlockNumberish() < migrationBlock) {
+            revert MigrationNotYetAllowed(migrationBlock, _getBlockNumberish());
+        }
+        if (msg.sender != migrationParams.recipient) revert OnlyRecipient(msg.sender, migrationParams.recipient);
+        uint256 existing = recoveryTimestamps[initializer];
+        if (existing != 0) revert RecoveryAlreadyRequested(initializer, existing);
+
+        // Not nonReentrant: this only calls the guarded migrate() and writes state after it returns.
+        // Any revert starts the timer. That's intentional — filtering revert reasons could strand a launch.
+        try this.migrate(initializer) {}
+        catch {
+            uint256 recoveryTimestamp = block.timestamp + recoveryDelay;
+            recoveryTimestamps[initializer] = recoveryTimestamp;
+            emit RecoveryRequested(initializer, recoveryTimestamp);
         }
     }
 

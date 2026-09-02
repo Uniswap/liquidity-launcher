@@ -195,36 +195,6 @@ contract LBPStrategy_Migrate_Test is LBPStrategyTestBase {
         assertEq(token.balanceOf(address(strategy)), 0);
     }
 
-    function test_fuzz_recoversFundsWhenPositionManagerReverts_nativeCurrency(MigrationFuzzParams memory p) public {
-        (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
-        MigratorParameters memory mp = strategy.initializers(ILBPInitializer(address(initializer)));
-        uint256 raised = initializer.lbpInitializationParams().currencyRaised;
-
-        uint256 recipientCurrencyBefore = mp.recipient.balance;
-        uint256 recipientTokenBefore = token.balanceOf(mp.recipient);
-
-        vm.mockCallRevert(
-            address(POSITION_MANAGER),
-            abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector),
-            "POSITION_MANAGER_REVERT"
-        );
-
-        vm.expectEmit(true, true, false, true, address(strategy));
-        emit ILBPStrategy.FundsRecovered(
-            ILBPInitializer(address(initializer)), mp.recipient, mp.reservedTokenAmountForLP
-        );
-        vm.expectEmit(true, false, false, true, address(strategy));
-        emit ILBPStrategy.MigrationFailed(ILBPInitializer(address(initializer)), bytes("POSITION_MANAGER_REVERT"));
-        strategy.migrate(ILBPInitializer(address(initializer)));
-
-        assertEq(mp.recipient.balance, recipientCurrencyBefore + raised);
-        assertEq(token.balanceOf(mp.recipient), recipientTokenBefore + mp.reservedTokenAmountForLP);
-        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(0));
-        assertEq(address(initializer).balance, 0);
-        assertEq(address(strategy).balance, 0);
-        assertEq(token.balanceOf(address(strategy)), 0);
-    }
-
     function test_fuzz_migrationForceSendsLeftoverToEthRejectingRecipient_nativeCurrency(MigrationFuzzParams memory p)
         public
     {
@@ -249,33 +219,6 @@ contract LBPStrategy_Migrate_Test is LBPStrategyTestBase {
         // The non-LP portion of the raise is force-sent to the recipient despite its reverting receive().
         assertGt(mp.recipient.balance, recipientBalBefore);
         assertEq(address(strategy).balance, 0);
-    }
-
-    function test_fuzz_recoveryForceSendsToEthRejectingRecipient_nativeCurrency(MigrationFuzzParams memory p) public {
-        (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
-        MigratorParameters memory mp = strategy.initializers(ILBPInitializer(address(initializer)));
-        uint256 raised = initializer.lbpInitializationParams().currencyRaised;
-
-        // Make the funds recipient a contract that reverts on receiving ETH. A plain `currency.transfer`
-        // in the recovery leg would revert and brick the whole migrate() (recovery never completes).
-        vm.etch(mp.recipient, type(MockRejectEth).runtimeCode);
-        uint256 recipientCurrencyBefore = mp.recipient.balance;
-        uint256 recipientTokenBefore = token.balanceOf(mp.recipient);
-
-        vm.mockCallRevert(
-            address(POSITION_MANAGER),
-            abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector),
-            "POSITION_MANAGER_REVERT"
-        );
-
-        strategy.migrate(ILBPInitializer(address(initializer)));
-
-        // Force-send still delivers the recovered currency despite the recipient's reverting receive().
-        assertEq(mp.recipient.balance, recipientCurrencyBefore + raised);
-        assertEq(token.balanceOf(mp.recipient), recipientTokenBefore + mp.reservedTokenAmountForLP);
-        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(0));
-        assertEq(address(strategy).balance, 0);
-        assertEq(token.balanceOf(address(strategy)), 0);
     }
 
     /// @notice Nonzero native dust returned by the plan's closing TAKE_PAIR is captured by the strategy
@@ -394,50 +337,6 @@ contract LBPStrategy_Migrate_Test is LBPStrategyTestBase {
         assertEq(recipientGain + poolGain, 100 ether + 1 ether, "native conservation broken");
     }
 
-    function test_fuzz_recoversFundsWhenPositionManagerReverts_erc20Currency(MigrationFuzzParams memory p) public {
-        MockERC20 currencyToken = new MockERC20("Currency", "CUR", type(uint128).max, address(this));
-
-        LiquidityAllocationBracket[] memory bp = _boundBrackets(p.bpParams);
-        p.currencyRaised = _boundCurrencyRaised(p.currencyRaised, bp);
-        (MigratorParameters memory mp, uint128 totalSupply, uint64 endBlock, uint128 auctionSupply) =
-            _boundMigratorParams(p);
-        p.initialPriceX96 = _boundInitialPriceX96(p.initialPriceX96);
-        p.tokensSold = uint128(bound(p.tokensSold, 1, auctionSupply));
-
-        LBPInitializationParams memory lbpParams = LBPInitializationParams({
-            initialPriceX96: p.initialPriceX96, tokensSold: p.tokensSold, currencyRaised: p.currencyRaised
-        });
-        (MockLBPInitializer initializer, MockERC20 token) =
-            _initializeWith(mp, totalSupply, endBlock, bp, address(currencyToken), lbpParams);
-
-        deal(address(currencyToken), address(initializer), p.currencyRaised);
-        vm.roll(mp.migrationBlock);
-
-        uint256 recipientCurrencyBefore = currencyToken.balanceOf(mp.recipient);
-        uint256 recipientTokenBefore = token.balanceOf(mp.recipient);
-
-        vm.mockCallRevert(
-            address(POSITION_MANAGER),
-            abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector),
-            "POSITION_MANAGER_REVERT"
-        );
-
-        vm.expectEmit(true, true, false, true, address(strategy));
-        emit ILBPStrategy.FundsRecovered(
-            ILBPInitializer(address(initializer)), mp.recipient, mp.reservedTokenAmountForLP
-        );
-        vm.expectEmit(true, false, false, true, address(strategy));
-        emit ILBPStrategy.MigrationFailed(ILBPInitializer(address(initializer)), bytes("POSITION_MANAGER_REVERT"));
-        strategy.migrate(ILBPInitializer(address(initializer)));
-
-        assertEq(currencyToken.balanceOf(mp.recipient), recipientCurrencyBefore + p.currencyRaised);
-        assertEq(token.balanceOf(mp.recipient), recipientTokenBefore + mp.reservedTokenAmountForLP);
-        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(0));
-        assertEq(currencyToken.balanceOf(address(initializer)), 0);
-        assertEq(currencyToken.balanceOf(address(strategy)), 0);
-        assertEq(token.balanceOf(address(strategy)), 0);
-    }
-
     function test_skippedPositionBudgetsAreSweptToFundsRecipient(MigrationFuzzParams memory p) public {
         uint128 maxV4Delta = uint128(type(int128).max);
 
@@ -535,28 +434,6 @@ contract LBPStrategy_Migrate_Test is LBPStrategyTestBase {
         assertEq(address(strategyKey.hooks), address(strategy));
         // The reservation on the registered (raw) key is cleared after the fallback migration.
         assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(0));
-    }
-
-    /// @notice After a failed migration recovers funds, the reservation is cleared, so the initializer
-    /// cannot be re-migrated (replay protection on the recovery path).
-    function test_fuzz_cannotReMigrateAfterRecovery(MigrationFuzzParams memory p) public {
-        (MockLBPInitializer initializer,) = _setupForMigration(p);
-
-        vm.mockCallRevert(
-            address(POSITION_MANAGER),
-            abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector),
-            "POSITION_MANAGER_REVERT"
-        );
-        strategy.migrate(ILBPInitializer(address(initializer)));
-        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(0));
-
-        // Reservation cleared on the registered key → a second migrate reverts InitializerNotRegistered.
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ILBPStrategy.InitializerNotRegistered.selector, ILBPInitializer(address(initializer))
-            )
-        );
-        strategy.migrate(ILBPInitializer(address(initializer)));
     }
 
     /// @notice An initializer that reenters migrate from inside sweepCurrency is blocked by the

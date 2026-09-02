@@ -41,6 +41,8 @@ abstract contract LBPStrategyTestBase is Test {
     // Canonical v4 deployment addresses
     IPoolManager constant POOL_MANAGER = IPoolManager(0x000000000004444c5dc75cB358380D2e3dE08A90);
     IPositionManager constant POSITION_MANAGER = IPositionManager(0xbD216513d74C8cf14cf4747E6AaA6420FF64ee9e);
+    /// @dev Wait after a recovery request before a failed migrate returns funds.
+    uint256 constant RECOVERY_DELAY = 1 days;
 
     LBPStrategy strategy;
     MockInitializerFactory factory;
@@ -87,11 +89,14 @@ abstract contract LBPStrategyTestBase is Test {
 
         factory = new MockInitializerFactory(address(0));
 
-        bytes memory constructorArgs = abi.encode(POSITION_MANAGER, POOL_MANAGER, IDistributorFactory(address(factory)));
+        bytes memory constructorArgs =
+            abi.encode(POSITION_MANAGER, POOL_MANAGER, IDistributorFactory(address(factory)), RECOVERY_DELAY);
         (address strategyAddress, bytes32 salt) =
             HookMiner.find(address(this), Hooks.BEFORE_INITIALIZE_FLAG, type(LBPStrategy).creationCode, constructorArgs);
 
-        strategy = new LBPStrategy{salt: salt}(POSITION_MANAGER, POOL_MANAGER, IDistributorFactory(address(factory)));
+        strategy = new LBPStrategy{salt: salt}(
+            POSITION_MANAGER, POOL_MANAGER, IDistributorFactory(address(factory)), RECOVERY_DELAY
+        );
 
         assertEq(address(strategy), strategyAddress);
         assertEq(uint160(address(strategy)) & Hooks.ALL_HOOK_MASK, Hooks.BEFORE_INITIALIZE_FLAG);

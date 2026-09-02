@@ -19,6 +19,8 @@ contract Parameters {
     uint160 public constant DEFAULT_HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG;
     // Default preferred burn address per chain
     address public constant DEFAULT_BURN_ADDRESS = address(0xdead);
+    // Delay before a failed migrate can return funds. Keep this identical across chains for CREATE2.
+    uint256 public constant LBP_RECOVERY_DELAY = 1 days;
 
     // Mainnet addresses: https://docs.uniswap.org/contracts/v4/deployments#ethereum-1
     IPositionManager public constant MAINNET_POSITION_MANAGER =
