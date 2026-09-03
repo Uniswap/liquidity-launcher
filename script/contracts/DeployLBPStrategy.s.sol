@@ -18,8 +18,7 @@ contract DeployLBPStrategyScript is Script, Parameters {
         DeployParameters memory params = getParameters(block.chainid);
 
         bytes memory bytecode = abi.encodePacked(
-            type(LBPStrategy).creationCode,
-            abi.encode(params.positionManager, params.poolManager, initializerFactory, LBP_RECOVERY_DELAY)
+            type(LBPStrategy).creationCode, abi.encode(params.positionManager, params.poolManager, initializerFactory)
         );
         bytes32 initCodeHash = keccak256(bytecode);
 
@@ -35,7 +34,7 @@ contract DeployLBPStrategyScript is Script, Parameters {
                 DEFAULT_CREATE2_DEPLOYER,
                 DEFAULT_HOOK_FLAGS,
                 type(LBPStrategy).creationCode,
-                abi.encode(params.positionManager, params.poolManager, initializerFactory, LBP_RECOVERY_DELAY)
+                abi.encode(params.positionManager, params.poolManager, initializerFactory)
             );
             console.logBytes32(foundSalt);
             expectedAddress = foundAddress;
@@ -48,9 +47,8 @@ contract DeployLBPStrategyScript is Script, Parameters {
         }
 
         vm.broadcast();
-        LBPStrategy lbpStrategy = new LBPStrategy{salt: salt}(
-            params.positionManager, params.poolManager, initializerFactory, LBP_RECOVERY_DELAY
-        );
+        LBPStrategy lbpStrategy =
+            new LBPStrategy{salt: salt}(params.positionManager, params.poolManager, initializerFactory);
 
         console.log("LBPStrategy deployed to:", address(lbpStrategy));
         require(address(lbpStrategy).code.length > 0, "LBPStrategy deployment failed");

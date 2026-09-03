@@ -54,22 +54,15 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
     mapping(PoolId poolId => address initializer) public registeredPoolIds;
 
     /// @inheritdoc ILBPStrategy
-    uint256 public immutable recoveryDelay;
+    uint256 public constant RECOVERY_DELAY = 1 days;
 
     /// @inheritdoc ILBPStrategy
     mapping(ILBPInitializer initializer => uint256 recoveryTimestamp) public recoveryTimestamps;
 
-    constructor(
-        IPositionManager _positionManager,
-        IPoolManager _poolManager,
-        IDistributorFactory _initializerFactory,
-        uint256 _recoveryDelay
-    ) {
-        if (_recoveryDelay == 0) revert ZeroRecoveryDelay();
+    constructor(IPositionManager _positionManager, IPoolManager _poolManager, IDistributorFactory _initializerFactory) {
         positionManager = _positionManager;
         poolManager = _poolManager;
         initializerFactory = _initializerFactory;
-        recoveryDelay = _recoveryDelay;
     }
 
     /// @notice Initialize an LBP distribution.
@@ -274,7 +267,7 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
         try this.migrate(initializer) {}
         catch (bytes memory reason) {
             // If the migration fails, set the recovery timestamp
-            uint256 recoveryTimestamp = block.timestamp + recoveryDelay;
+            uint256 recoveryTimestamp = block.timestamp + RECOVERY_DELAY;
             recoveryTimestamps[initializer] = recoveryTimestamp;
             emit RecoveryRequested(initializer, recoveryTimestamp, reason);
         }

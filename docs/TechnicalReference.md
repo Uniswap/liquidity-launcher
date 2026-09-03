@@ -151,14 +151,14 @@ If any step fails, `migrate()` reverts with the underlying error and leaves the 
 
 #### 4. Migration Failure and Recovery
 
-Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy is deployed with an immutable `recoveryDelay` in seconds.
+Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy uses a fixed `RECOVERY_DELAY` of 1 day.
 
-1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + recoveryDelay` and emits `RecoveryRequested` with the revert data.
+1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + RECOVERY_DELAY` and emits `RecoveryRequested` with the revert data.
 2. `recover(initializer)` is allowed once `block.timestamp >= recoveryTimestamp`. It consumes the reservation, sweeps any raised currency still held by the initializer, forwards that currency plus the held `reservedTokenAmountForLP` to `recipient`, and emits `FundsRecovered`. It does not test whether `migrate()` would succeed.
 
 `migrate()` stays callable by anyone until either `migrate()` or `recover()` consumes the reservation. The first call to consume it wins. Recovery only returns assets; it creates no v4 position — any desired liquidity must be created manually afterwards. Because each initializer's reservation is consumable exactly once, one initializer's recovery cannot reach another initializer's reserves for the same token.
 
-This prevents funds from being stuck behind a migration path that will never become valid, while giving keepers a full `recoveryDelay` to complete an honest migration.
+This prevents funds from being stuck behind a migration path that will never become valid, while giving keepers a full `RECOVERY_DELAY` to complete an honest migration.
 
 **Note:** To optimize gas costs, minimal dust amounts may be foregone and locked in the PoolManager rather than swept at the end of migration.
 

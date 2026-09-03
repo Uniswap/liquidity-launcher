@@ -155,9 +155,6 @@ interface ILBPStrategy is IStrategy {
     /// @param recoveryTimestamp When recovery becomes available
     error RecoveryAlreadyRequested(ILBPInitializer initializer, uint256 recoveryTimestamp);
 
-    /// @notice Error thrown when the recovery delay is zero
-    error ZeroRecoveryDelay();
-
     /// @notice Migrates the raised funds and tokens to a v4 pool
     /// @dev Should NOT revert. In the event of a failure, funds can be recovered by the recipient.
     /// @param initializer The initializer contract to seed the migration
@@ -173,8 +170,8 @@ interface ILBPStrategy is IStrategy {
     /// @param initializer The initializer to recover
     function recover(ILBPInitializer initializer) external;
 
-    /// @notice Seconds between a recovery request and the earliest `recover()` call
-    function recoveryDelay() external view returns (uint256);
+    /// @notice Fixed delay (1 day) between a recovery request and the earliest `recover()` call
+    function RECOVERY_DELAY() external view returns (uint256);
 
     /// @notice Earliest timestamp at which `recover()` is callable for this initializer; zero if not requested
     /// @param initializer The initializer to look up

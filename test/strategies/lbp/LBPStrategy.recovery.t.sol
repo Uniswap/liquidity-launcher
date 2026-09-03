@@ -5,7 +5,6 @@ import {LBPStrategyTestBase} from "./base/LBPStrategyTestBase.sol";
 import {LBPStrategy} from "../../../src/strategies/lbp/LBPStrategy.sol";
 import {ILBPStrategy} from "../../../src/interfaces/ILBPStrategy.sol";
 import {ILBPInitializer, LBPInitializationParams} from "../../../src/interfaces/ILBPInitializer.sol";
-import {IDistributorFactory} from "../../../src/interfaces/IDistributorFactory.sol";
 import {MigratorParameters, LiquidityAllocationBracket} from "../../../src/libraries/MigratorParams.sol";
 import {MockLBPInitializer} from "test/mocks/MockLBPInitializer.sol";
 import {MockReentrantInitializer} from "test/mocks/MockReentrantInitializer.sol";
@@ -17,8 +16,6 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
-import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
-import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {ReentrancyGuardTransient} from "solady/utils/ReentrancyGuardTransient.sol";
 
 /// @notice Calls requestRecovery() from inside an active PoolManager unlock.
@@ -82,21 +79,8 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
 
     // ───────────────────────────── constructor ─────────────────────────────
 
-    function test_recoveryDelay_isSetFromConstructor() public view {
-        assertEq(strategy.recoveryDelay(), RECOVERY_DELAY);
-    }
-
-    function test_constructor_revertsOnZeroRecoveryDelay() public {
-        IDistributorFactory factory_ = strategy.initializerFactory();
-        // The hook-address check in the base constructor runs first, so deploy to a valid hook address.
-        (, bytes32 salt) = HookMiner.find(
-            address(this),
-            Hooks.BEFORE_INITIALIZE_FLAG,
-            type(LBPStrategy).creationCode,
-            abi.encode(POSITION_MANAGER, POOL_MANAGER, factory_, uint256(0))
-        );
-        vm.expectRevert(ILBPStrategy.ZeroRecoveryDelay.selector);
-        new LBPStrategy{salt: salt}(POSITION_MANAGER, POOL_MANAGER, factory_, 0);
+    function test_recoveryDelay_isOneDay() public view {
+        assertEq(strategy.RECOVERY_DELAY(), 1 days);
     }
 
     // ───────────────────────────── migrate: reverts on failure ─────────────────────────────
@@ -217,7 +201,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         uint256 raised = initializer.lbpInitializationParams().currencyRaised;
         uint256 recipientCurrencyBefore = mp.recipient.balance;
         uint256 recipientTokenBefore = token.balanceOf(mp.recipient);
-        uint256 expectedRecoveryTimestamp = block.timestamp + RECOVERY_DELAY;
+        uint256 expectedRecoveryTimestamp = block.timestamp + strategy.RECOVERY_DELAY();
 
         _mockPosmRevert();
         vm.expectEmit(true, false, false, true, address(strategy));
@@ -256,8 +240,8 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         MigratorParameters memory mp = strategy.initializers(_init(initializer));
         uint256 recoveryTimestamp = _armRecovery(initializer, mp);
 
-        secondsElapsed = bound(secondsElapsed, 0, RECOVERY_DELAY - 1);
-        vm.warp(recoveryTimestamp - RECOVERY_DELAY + secondsElapsed);
+        secondsElapsed = bound(secondsElapsed, 0, strategy.RECOVERY_DELAY() - 1);
+        vm.warp(recoveryTimestamp - strategy.RECOVERY_DELAY() + secondsElapsed);
 
         vm.expectRevert(POSM_REVERT);
         strategy.migrate(_init(initializer));
@@ -341,8 +325,8 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         MigratorParameters memory mp = strategy.initializers(_init(initializer));
         uint256 recoveryTimestamp = _armRecovery(initializer, mp);
 
-        secondsElapsed = bound(secondsElapsed, 0, RECOVERY_DELAY - 1);
-        uint256 current = recoveryTimestamp - RECOVERY_DELAY + secondsElapsed;
+        secondsElapsed = bound(secondsElapsed, 0, strategy.RECOVERY_DELAY() - 1);
+        uint256 current = recoveryTimestamp - strategy.RECOVERY_DELAY() + secondsElapsed;
         vm.warp(current);
 
         vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.RecoveryNotYetAllowed.selector, recoveryTimestamp, current));
