@@ -29,7 +29,7 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 /// │   └── it reverts with MigrationNotYetAllowed
 /// └── when block.number >= migrationBlock
 ///     ├── when currencySwept != currencyRaised
-///     │   ├── it reverts with MigrationFailed wrapping CurrencyRaisedMismatch
+///     │   ├── it reverts with CurrencyRaisedMismatch
 ///     │   └── it leaves funds and the reservation untouched
 ///     └── when currencySwept == currencyRaised
 ///         ├── it calls sweepCurrency on initializer
@@ -123,7 +123,7 @@ contract ValidateMigrationTest is LBPStrategyTestBase {
         public
         whenBlockIsGTEMigrationBlock
     {
-        // it reverts with MigrationFailed wrapping CurrencyRaisedMismatch
+        // it reverts with CurrencyRaisedMismatch
         (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(ILBPInitializer(address(initializer)));
 
@@ -140,13 +140,7 @@ contract ValidateMigrationTest is LBPStrategyTestBase {
         uint256 recipientTokenBefore = token.balanceOf(mp.recipient);
         uint256 strategyTokenBefore = token.balanceOf(address(strategy));
 
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ILBPStrategy.MigrationFailed.selector,
-                ILBPInitializer(address(initializer)),
-                abi.encodeWithSelector(ILBPStrategy.CurrencyRaisedMismatch.selector, actualAmount, claimed)
-            )
-        );
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.CurrencyRaisedMismatch.selector, actualAmount, claimed));
         strategy.migrate(ILBPInitializer(address(initializer)));
 
         // it leaves funds and the reservation untouched

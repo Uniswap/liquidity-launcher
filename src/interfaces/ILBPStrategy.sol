@@ -34,16 +34,20 @@ interface ILBPStrategy is IStrategy {
     /// @param amount The amount of tokens swept
     event TokensSwept(address indexed recipient, uint256 amount);
 
-    /// @notice Emitted when reserved LP tokens are sent to the recipient after delayed recovery
-    /// @param initializer The initializer whose reserves were recovered
-    /// @param recipient The recipient that received the recovered tokens
-    /// @param amount The reservedTokenAmountForLP transferred out
-    event FundsRecovered(ILBPInitializer indexed initializer, address indexed recipient, uint256 amount);
+    /// @notice Emitted when raised currency and reserved LP tokens are returned to the recipient
+    /// @param initializer The initializer whose funds were recovered
+    /// @param recipient The recipient that received the funds
+    /// @param currencyAmount The currency swept from the initializer and transferred out
+    /// @param tokenAmount The reservedTokenAmountForLP transferred out
+    event FundsRecovered(
+        ILBPInitializer indexed initializer, address indexed recipient, uint256 currencyAmount, uint256 tokenAmount
+    );
 
-    /// @notice Emitted when the recipient starts the recovery timer after a failed migrate
+    /// @notice Emitted when the recipient starts the recovery timer after a failed migrate attempt
     /// @param initializer The initializer whose migration failed
-    /// @param recoveryTimestamp When a failing `migrate()` starts returning funds
-    event RecoveryRequested(ILBPInitializer indexed initializer, uint256 recoveryTimestamp);
+    /// @param recoveryTimestamp When `recover()` becomes callable
+    /// @param reason The revert data of the failed attempt
+    event RecoveryRequested(ILBPInitializer indexed initializer, uint256 recoveryTimestamp, bytes reason);
 
     /// @notice Error thrown when the initializer was already created
     /// @param initializer The initializer that has already been registered
@@ -126,21 +130,22 @@ interface ILBPStrategy is IStrategy {
     /// @param initializer The initializer being acted on
     error InitializerNotRegistered(ILBPInitializer initializer);
 
-    /// @notice Error thrown when the function is called by an address other than the strategy
-    error OnlySelfCall();
-
     /// @notice Error thrown when no positions are created during migration
     error NoPositionsCreated();
 
     /// @notice Error thrown when migrate() is called while the PoolManager is already unlocked
     error PoolManagerAlreadyUnlocked();
 
-    /// @notice Error thrown when the migration attempt fails and recovery is not yet due
-    /// @param initializer The initializer that failed to migrate
-    /// @param reason The revert data of the failed attempt
-    error MigrationFailed(ILBPInitializer initializer, bytes reason);
+    /// @notice Error thrown when recover() is called before requestRecovery()
+    /// @param initializer The initializer
+    error RecoveryNotRequested(ILBPInitializer initializer);
 
-    /// @notice Error thrown when a non-recipient requests recovery
+    /// @notice Error thrown when recover() is called before the recovery timestamp
+    /// @param recoveryTimestamp When recovery becomes available
+    /// @param currentTimestamp The current block timestamp
+    error RecoveryNotYetAllowed(uint256 recoveryTimestamp, uint256 currentTimestamp);
+
+    /// @notice Error thrown when a non-recipient calls requestRecovery() or recover()
     /// @param caller The caller
     /// @param recipient The configured recipient
     error OnlyRecipient(address caller, address recipient);
@@ -154,19 +159,24 @@ interface ILBPStrategy is IStrategy {
     error ZeroRecoveryDelay();
 
     /// @notice Migrates the raised funds and tokens to a v4 pool
-    /// @dev Reverts on failure unless recovery was requested and the delay has passed
+    /// @dev Should NOT revert. In the event of a failure, funds can be recovered by the recipient.
     /// @param initializer The initializer contract to seed the migration
     function migrate(ILBPInitializer initializer) external;
 
-    /// @notice Starts the recovery timer after a failed migration. Recipient only
-    /// @dev Tries to migrate first. A failing `migrate()` only returns funds after `recoveryDelay`
+    /// @notice Starts the recovery timer after a failed migration attempt. Recipient only
+    /// @dev Tries `migrate()` first and begins recovery on failure.
     /// @param initializer The initializer to request recovery for
     function requestRecovery(ILBPInitializer initializer) external;
 
-    /// @notice Seconds to wait after a recovery request before a failed migrate returns funds
+    /// @notice Returns the raised currency and reserved LP tokens to the recipient. Recipient only
+    /// @dev Requires a recovery request whose timestamp has passed. Consumes the reservation
+    /// @param initializer The initializer to recover
+    function recover(ILBPInitializer initializer) external;
+
+    /// @notice Seconds between a recovery request and the earliest `recover()` call
     function recoveryDelay() external view returns (uint256);
 
-    /// @notice When a failed migrate returns funds for this initializer; zero if not requested
+    /// @notice Earliest timestamp at which `recover()` is callable for this initializer; zero if not requested
     /// @param initializer The initializer to look up
     function recoveryTimestamps(ILBPInitializer initializer) external view returns (uint256);
 

@@ -151,19 +151,13 @@ contract LBPStrategy_BracketSchedule_Test is LBPStrategyTestBase {
         assertEq(address(strategy).balance, 0);
     }
 
-    /// @notice Migrates, allowing a NoPositionsCreated failure (now wrapped in MigrationFailed).
+    /// @notice Migrates, allowing a NoPositionsCreated failure.
     /// @return migrated False when the attempt failed with NoPositionsCreated
     function _migrateUnlessNoPositions(MockLBPInitializer initializer) internal returns (bool migrated) {
         try strategy.migrate(ILBPInitializer(address(initializer))) {
             return true;
         } catch (bytes memory reason) {
-            assertEq(bytes4(reason), ILBPStrategy.MigrationFailed.selector);
-            bytes memory payload = new bytes(reason.length - 4);
-            for (uint256 k; k < payload.length; k++) {
-                payload[k] = reason[k + 4];
-            }
-            (, bytes memory inner) = abi.decode(payload, (address, bytes));
-            assertEq(bytes4(inner), ILBPStrategy.NoPositionsCreated.selector);
+            assertEq(bytes4(reason), ILBPStrategy.NoPositionsCreated.selector);
             return false;
         }
     }

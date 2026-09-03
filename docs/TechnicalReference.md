@@ -147,19 +147,18 @@ From `migrationBlock` onward, anyone can call `migrate(initializer)` to:
 
 Unsold auction tokens stay in the initializer and are claimed through the initializer's own `tokensRecipient` path.
 
-The actual pool initialization and liquidity creation run through an internal self-call (`tryMigrate`), so a failure can be caught and handled in the same transaction.
+If any step fails, `migrate()` reverts with the underlying error and leaves the reservation and all funds in place. The call can be retried.
 
 #### 4. Migration Failure and Recovery
 
-If the internal migration attempt reverts, `migrate()` catches the revert and treats the migration as terminal:
+Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy is deployed with an immutable `recoveryDelay` in seconds.
 
-- Sweeps any raised currency still held by the initializer to the strategy and forwards it to the configured `recipient`.
-- Transfers the held `reservedTokenAmountForLP` to `recipient`.
-- Emits `FundsRecovered` and `MigrationFailed`.
+1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + recoveryDelay` and emits `RecoveryRequested` with the revert data.
+2. `recover(initializer)` is allowed once `block.timestamp >= recoveryTimestamp`. It consumes the reservation, sweeps any raised currency still held by the initializer, forwards that currency plus the held `reservedTokenAmountForLP` to `recipient`, and emits `FundsRecovered`. It does not test whether `migrate()` would succeed.
 
-The pool-id reservation was already consumed at the top of `migrate()`, so the same initializer cannot be retried. Recovery only returns assets; it creates no v4 position — any desired liquidity must be created manually afterwards. Because each initializer's reservation is consumable exactly once, one initializer's recovery cannot reach another initializer's reserves for the same token.
+`migrate()` stays callable by anyone until either `migrate()` or `recover()` consumes the reservation. The first call to consume it wins. Recovery only returns assets; it creates no v4 position — any desired liquidity must be created manually afterwards. Because each initializer's reservation is consumable exactly once, one initializer's recovery cannot reach another initializer's reserves for the same token.
 
-This prevents funds from being stuck behind a migration path that will never become valid.
+This prevents funds from being stuck behind a migration path that will never become valid, while giving keepers a full `recoveryDelay` to complete an honest migration.
 
 **Note:** To optimize gas costs, minimal dust amounts may be foregone and locked in the PoolManager rather than swept at the end of migration.
 
@@ -167,9 +166,9 @@ This prevents funds from being stuck behind a migration path that will never bec
 
 The strategy is written to make migration difficult to grief, but it cannot guarantee that every configured launch can create v4 liquidity. Treat migration safety as part of launch validation, especially when a launcher presents auctions as curated or safe.
 
-`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. Failure recovery itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can).
+`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. `recover()` itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can).
 
-The internal migration attempt can fail (triggering recovery) when, among other causes:
+The migration attempt can fail when, among other causes:
 
 - **Malicious or non-standard token:** the launched token reverts, misbehaves on transfer, or blocks transfers to the PositionManager. Fee-on-transfer and rebasing tokens are unsupported and break accounting assumptions.
 - **Malicious hook:** a configured v4 hook can revert during pool initialization or liquidity modification, or make the committed pool unsafe for users. The `InitializerHook` check does not prove the hook's economic behavior is safe.

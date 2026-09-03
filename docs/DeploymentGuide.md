@@ -92,11 +92,11 @@ This fallback is intentional and an accepted operating mode. Hookless pools are 
 
 ### LBPStrategy fund recovery
 
-`migrate()` attempts pool initialization and liquidity creation through an internal self-call. There is no separate recovery step to configure. Launch creators, recipients, and integrators should understand the recovery path:
+`migrate()` reverts when pool initialization or liquidity creation fails. It never returns funds. Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy is deployed with a fixed `recoveryDelay` (1 day in the deploy scripts). Launch creators, recipients, and integrators should understand the recovery path:
 
-- **If the internal migration attempt fails, `migrate()` enters recovery** in the same call's failure branch and emits `MigrationFailed`.
-- **Recovery returns funds to the configured `recipient`**: it sweeps any raised currency from the initializer and transfers that currency plus the reserved LP tokens (`reservedTokenAmountForLP`) to `recipient`, then emits `FundsRecovered`.
-- **The initializer's pool-id reservation is consumed** at the top of `migrate()`, before the attempt, so the same initializer **cannot be retried** through `LBPStrategy.migrate()` afterward — on success or failure.
+- **Step 1, `requestRecovery(initializer)`**: allowed after `migrationBlock`, recipient only. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy records `recoveryTimestamp = block.timestamp + recoveryDelay` and emits `RecoveryRequested` with the revert data.
+- **Step 2, `recover(initializer)`**: allowed once `block.timestamp >= recoveryTimestamp`, recipient only. It sweeps any raised currency from the initializer and transfers that currency plus the reserved LP tokens (`reservedTokenAmountForLP`) to `recipient`, then emits `FundsRecovered`. It does not test whether `migrate()` would succeed.
+- **`migrate()` stays open during and after the delay.** Anyone can still migrate until either `migrate()` or `recover()` consumes the initializer's pool-id reservation. The first call to consume it wins, and the other call then reverts with `InitializerNotRegistered`.
 - **Post-recovery liquidity is manual.** Recovery only returns the assets; it does not create a v4 position. Any desired liquidity must be created manually by the token creator, recipient, or another operator outside the strategy migration flow, subject to the selected pool and hook permissions.
 
 ## Example

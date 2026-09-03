@@ -201,12 +201,12 @@ contract LBPStrategy_Migrate_Test is LBPStrategyTestBase {
         (MockLBPInitializer initializer,) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(ILBPInitializer(address(initializer)));
 
-        // Funds recipient reverts on receiving ETH. A plain transfer of the leftover would brick tryMigrate
-        // and silently downgrade migration to a recovery; the success path must still complete via force-send.
+        // Funds recipient reverts on receiving ETH. A plain transfer of the leftover would revert migrate();
+        // the success path must still complete via force-send.
         vm.etch(mp.recipient, type(MockRejectEth).runtimeCode);
         uint256 recipientBalBefore = mp.recipient.balance;
 
-        // Migration must succeed (emit Migrated), not fall back to recovery (FundsRecovered).
+        // Migration must succeed (emit Migrated).
         vm.expectEmit(true, false, false, false, address(strategy));
         emit ILBPStrategy.Migrated(
             ILBPInitializer(address(initializer)),

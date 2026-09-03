@@ -8,6 +8,7 @@ import {ILBPInitializer, LBPInitializationParams} from "../../../src/interfaces/
 import {IDistributorFactory} from "../../../src/interfaces/IDistributorFactory.sol";
 import {MigratorParameters, LiquidityAllocationBracket} from "../../../src/libraries/MigratorParams.sol";
 import {MockLBPInitializer} from "test/mocks/MockLBPInitializer.sol";
+import {MockReentrantInitializer} from "test/mocks/MockReentrantInitializer.sol";
 import {MockRejectEth} from "test/mocks/MockRejectEth.sol";
 import {MockERC20} from "test/mocks/MockERC20.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -18,6 +19,7 @@ import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockC
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
+import {ReentrancyGuardTransient} from "solady/utils/ReentrancyGuardTransient.sol";
 
 /// @notice Calls requestRecovery() from inside an active PoolManager unlock.
 contract UnlockContextRecoveryRequester is IUnlockCallback {
@@ -42,7 +44,7 @@ contract UnlockContextRecoveryRequester is IUnlockCallback {
 }
 
 /// @title LBPStrategy_Recovery_Test
-/// @notice Failed migrates revert until the recipient starts a timer and it elapses.
+/// @notice A failed migrate reverts. The recipient requests recovery, waits out the delay, then recovers.
 contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
     bytes internal constant POSM_REVERT = "POSITION_MANAGER_REVERT";
 
@@ -63,8 +65,8 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         );
     }
 
-    function _expectMigrationFailed(ILBPInitializer initializer, bytes memory reason) internal {
-        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.MigrationFailed.selector, initializer, reason));
+    function _expectNotRegistered(ILBPInitializer initializer) internal {
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.InitializerNotRegistered.selector, initializer));
     }
 
     /// @dev Request recovery on a failing initializer. Returns the recovery timestamp.
@@ -97,9 +99,9 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         new LBPStrategy{salt: salt}(POSITION_MANAGER, POOL_MANAGER, factory_, 0);
     }
 
-    // ───────────────────────────── migrate: default revert ─────────────────────────────
+    // ───────────────────────────── migrate: reverts on failure ─────────────────────────────
 
-    function test_fuzz_migrate_revertsWithMigrationFailed_whenAttemptFails(MigrationFuzzParams memory p) public {
+    function test_fuzz_migrate_revertsWithUnderlyingReason_whenAttemptFails(MigrationFuzzParams memory p) public {
         (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(_init(initializer));
         uint256 raised = initializer.lbpInitializationParams().currencyRaised;
@@ -108,7 +110,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         uint256 strategyTokenBefore = token.balanceOf(address(strategy));
 
         _mockPosmRevert();
-        _expectMigrationFailed(_init(initializer), POSM_REVERT);
+        vm.expectRevert(POSM_REVERT);
         strategy.migrate(_init(initializer));
 
         // Nothing moved and the reservation is still there, so the launch can still be migrated.
@@ -124,7 +126,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         (MockLBPInitializer initializer,) = _setupForMigration(p);
 
         _mockPosmRevert();
-        _expectMigrationFailed(_init(initializer), POSM_REVERT);
+        vm.expectRevert(POSM_REVERT);
         strategy.migrate(_init(initializer));
 
         vm.clearMockedCalls();
@@ -148,9 +150,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
     }
 
     function test_fuzz_requestRecovery_revertsForUnregisteredInitializer(address unregistered) public {
-        vm.expectRevert(
-            abi.encodeWithSelector(ILBPStrategy.InitializerNotRegistered.selector, ILBPInitializer(unregistered))
-        );
+        _expectNotRegistered(ILBPInitializer(unregistered));
         strategy.requestRecovery(ILBPInitializer(unregistered));
     }
 
@@ -183,6 +183,20 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         UnlockContextRecoveryRequester(mp.recipient).attack();
     }
 
+    function test_fuzz_requestRecovery_revertsAfterSuccessfulMigration(MigrationFuzzParams memory p) public {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(_init(initializer));
+
+        strategy.migrate(_init(initializer));
+        assertEq(_registeredFor(_init(initializer)), address(0));
+
+        // The reservation is consumed, so no timer may be armed for a migrated launch.
+        _expectNotRegistered(_init(initializer));
+        vm.prank(mp.recipient);
+        strategy.requestRecovery(_init(initializer));
+        assertEq(strategy.recoveryTimestamps(_init(initializer)), 0);
+    }
+
     // ───────────────────────────── requestRecovery: behavior ─────────────────────────────
 
     function test_fuzz_requestRecovery_migratesWhenAttemptSucceeds(MigrationFuzzParams memory p) public {
@@ -207,7 +221,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
 
         _mockPosmRevert();
         vm.expectEmit(true, false, false, true, address(strategy));
-        emit ILBPStrategy.RecoveryRequested(_init(initializer), expectedRecoveryTimestamp);
+        emit ILBPStrategy.RecoveryRequested(_init(initializer), expectedRecoveryTimestamp, POSM_REVERT);
         vm.prank(mp.recipient);
         strategy.requestRecovery(_init(initializer));
 
@@ -245,7 +259,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         secondsElapsed = bound(secondsElapsed, 0, RECOVERY_DELAY - 1);
         vm.warp(recoveryTimestamp - RECOVERY_DELAY + secondsElapsed);
 
-        _expectMigrationFailed(_init(initializer), POSM_REVERT);
+        vm.expectRevert(POSM_REVERT);
         strategy.migrate(_init(initializer));
         assertEq(_registeredFor(_init(initializer)), address(initializer));
     }
@@ -263,14 +277,85 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
 
         // Reservation consumed, so recovery is closed too.
         vm.warp(recoveryTimestamp);
-        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.InitializerNotRegistered.selector, _init(initializer)));
-        strategy.migrate(_init(initializer));
+        _expectNotRegistered(_init(initializer));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
     }
 
-    function test_fuzz_migrate_paysOutAfterRecoveryTimestamp_nativeCurrency(
+    function test_fuzz_migrate_afterRecoveryTimestamp_stillMigratesWhenAttemptSucceeds(MigrationFuzzParams memory p)
+        public
+    {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(_init(initializer));
+        uint256 recoveryTimestamp = _armRecovery(initializer, mp);
+
+        vm.warp(recoveryTimestamp);
+        vm.clearMockedCalls();
+        // migrate() stays open after the timer expires. The first call to consume the reservation wins.
+        _expectMigrated(_init(initializer));
+        strategy.migrate(_init(initializer));
+        assertEq(_registeredFor(_init(initializer)), address(0));
+
+        _expectNotRegistered(_init(initializer));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
+    }
+
+    // ───────────────────────────── recover: access & timing ─────────────────────────────
+
+    function test_fuzz_recover_revertsForUnregisteredInitializer(address unregistered) public {
+        _expectNotRegistered(ILBPInitializer(unregistered));
+        strategy.recover(ILBPInitializer(unregistered));
+    }
+
+    function test_fuzz_recover_revertsWhenCallerIsNotRecipient(MigrationFuzzParams memory p, address caller) public {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(_init(initializer));
+        vm.assume(caller != mp.recipient);
+        uint256 recoveryTimestamp = _armRecovery(initializer, mp);
+        vm.warp(recoveryTimestamp);
+
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.OnlyRecipient.selector, caller, mp.recipient));
+        vm.prank(caller);
+        strategy.recover(_init(initializer));
+    }
+
+    function test_fuzz_recover_revertsWhenNotRequested(MigrationFuzzParams memory p, uint256 secondsAfter) public {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(_init(initializer));
+
+        // No request was made, so no amount of waiting opens recovery.
+        secondsAfter = bound(secondsAfter, 0, type(uint32).max);
+        vm.warp(block.timestamp + secondsAfter);
+
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.RecoveryNotRequested.selector, _init(initializer)));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
+        assertEq(_registeredFor(_init(initializer)), address(initializer));
+    }
+
+    function test_fuzz_recover_revertsBeforeRecoveryTimestamp(MigrationFuzzParams memory p, uint256 secondsElapsed)
+        public
+    {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(_init(initializer));
+        uint256 recoveryTimestamp = _armRecovery(initializer, mp);
+
+        secondsElapsed = bound(secondsElapsed, 0, RECOVERY_DELAY - 1);
+        uint256 current = recoveryTimestamp - RECOVERY_DELAY + secondsElapsed;
+        vm.warp(current);
+
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.RecoveryNotYetAllowed.selector, recoveryTimestamp, current));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
+        assertEq(_registeredFor(_init(initializer)), address(initializer));
+    }
+
+    // ───────────────────────────── recover: payout ─────────────────────────────
+
+    function test_fuzz_recover_paysOutAfterRecoveryTimestamp_nativeCurrency(
         MigrationFuzzParams memory p,
-        uint256 secondsAfter,
-        address caller
+        uint256 secondsAfter
     ) public {
         (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(_init(initializer));
@@ -283,9 +368,9 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         vm.warp(recoveryTimestamp + secondsAfter);
 
         vm.expectEmit(true, true, false, true, address(strategy));
-        emit ILBPStrategy.FundsRecovered(_init(initializer), mp.recipient, mp.reservedTokenAmountForLP);
-        vm.prank(caller);
-        strategy.migrate(_init(initializer));
+        emit ILBPStrategy.FundsRecovered(_init(initializer), mp.recipient, raised, mp.reservedTokenAmountForLP);
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
 
         assertEq(mp.recipient.balance, recipientCurrencyBefore + raised);
         assertEq(token.balanceOf(mp.recipient), recipientTokenBefore + mp.reservedTokenAmountForLP);
@@ -295,7 +380,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         assertEq(token.balanceOf(address(strategy)), 0);
     }
 
-    function test_fuzz_migrate_paysOutAfterRecoveryTimestamp_erc20Currency(MigrationFuzzParams memory p) public {
+    function test_fuzz_recover_paysOutAfterRecoveryTimestamp_erc20Currency(MigrationFuzzParams memory p) public {
         MockERC20 currencyToken = new MockERC20("Currency", "CUR", type(uint128).max, address(this));
 
         LiquidityAllocationBracket[] memory bp = _boundBrackets(p.bpParams);
@@ -319,8 +404,11 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         vm.warp(recoveryTimestamp);
 
         vm.expectEmit(true, true, false, true, address(strategy));
-        emit ILBPStrategy.FundsRecovered(_init(initializer), mp.recipient, mp.reservedTokenAmountForLP);
-        strategy.migrate(_init(initializer));
+        emit ILBPStrategy.FundsRecovered(
+            _init(initializer), mp.recipient, p.currencyRaised, mp.reservedTokenAmountForLP
+        );
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
 
         assertEq(currencyToken.balanceOf(mp.recipient), recipientCurrencyBefore + p.currencyRaised);
         assertEq(token.balanceOf(mp.recipient), recipientTokenBefore + mp.reservedTokenAmountForLP);
@@ -330,7 +418,7 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         assertEq(token.balanceOf(address(strategy)), 0);
     }
 
-    function test_fuzz_migrate_paysOutToEthRejectingRecipientAfterRecoveryBlock(MigrationFuzzParams memory p) public {
+    function test_fuzz_recover_paysOutToEthRejectingRecipient(MigrationFuzzParams memory p) public {
         (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(_init(initializer));
         uint256 raised = initializer.lbpInitializationParams().currencyRaised;
@@ -341,7 +429,8 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
 
         uint256 recoveryTimestamp = _armRecovery(initializer, mp);
         vm.warp(recoveryTimestamp);
-        strategy.migrate(_init(initializer));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
 
         // Force-send still lands the currency even if receive() reverts.
         assertEq(mp.recipient.balance, recipientCurrencyBefore + raised);
@@ -349,31 +438,96 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         assertEq(_registeredFor(_init(initializer)), address(0));
     }
 
-    function test_fuzz_migrate_afterRecoveryTimestamp_stillMigratesWhenAttemptSucceeds(MigrationFuzzParams memory p)
-        public
-    {
-        (MockLBPInitializer initializer,) = _setupForMigration(p);
+    function test_fuzz_recover_succeedsEvenWhenMigrateWouldSucceed(MigrationFuzzParams memory p) public {
+        (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(_init(initializer));
+        uint256 raised = initializer.lbpInitializationParams().currencyRaised;
+        uint256 recipientCurrencyBefore = mp.recipient.balance;
+        uint256 recipientTokenBefore = token.balanceOf(mp.recipient);
         uint256 recoveryTimestamp = _armRecovery(initializer, mp);
 
         vm.warp(recoveryTimestamp);
+        // The PositionManager is healthy again. recover() does not try to migrate; the timer alone decides.
         vm.clearMockedCalls();
-        // Prefer migrate over recovery if it can succeed.
-        _expectMigrated(_init(initializer));
-        strategy.migrate(_init(initializer));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
 
+        assertEq(mp.recipient.balance, recipientCurrencyBefore + raised);
+        assertEq(token.balanceOf(mp.recipient), recipientTokenBefore + mp.reservedTokenAmountForLP);
         assertEq(_registeredFor(_init(initializer)), address(0));
     }
 
-    function test_fuzz_migrate_cannotReMigrateAfterPayout(MigrationFuzzParams memory p) public {
+    function test_fuzz_recover_isOneShot(MigrationFuzzParams memory p) public {
         (MockLBPInitializer initializer,) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(_init(initializer));
         uint256 recoveryTimestamp = _armRecovery(initializer, mp);
         vm.warp(recoveryTimestamp);
-        strategy.migrate(_init(initializer));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
         assertEq(_registeredFor(_init(initializer)), address(0));
 
-        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.InitializerNotRegistered.selector, _init(initializer)));
+        _expectNotRegistered(_init(initializer));
+        vm.prank(mp.recipient);
+        strategy.recover(_init(initializer));
+
+        _expectNotRegistered(_init(initializer));
         strategy.migrate(_init(initializer));
+    }
+
+    // ───────────────────────────── recover: reentrancy ─────────────────────────────
+
+    function test_fuzz_recover_reentrantSweepCurrency_revertsWithReentrancy(
+        MigrationFuzzParams memory p,
+        bool viaRecover
+    ) public {
+        LiquidityAllocationBracket[] memory brackets = _boundBrackets(p.bpParams);
+        p.currencyRaised = _boundCurrencyRaised(p.currencyRaised, brackets);
+        (MigratorParameters memory mp, uint128 totalSupply, uint64 endBlock, uint128 auctionSupply) =
+            _boundMigratorParams(p);
+        p.initialPriceX96 = _boundInitialPriceX96(p.initialPriceX96);
+        p.tokensSold = uint128(bound(p.tokensSold, 1, auctionSupply));
+
+        MockERC20 token = new MockERC20("T", "T", totalSupply, address(this));
+        MockReentrantInitializer reentrant = new MockReentrantInitializer(
+            address(token),
+            address(0),
+            totalSupply,
+            tokensRecipient,
+            address(strategy),
+            0,
+            endBlock,
+            ILBPStrategy(strategy)
+        );
+        reentrant.setReenterViaRecover(viaRecover);
+        LBPInitializationParams memory lbpParams = LBPInitializationParams({
+            initialPriceX96: p.initialPriceX96, tokensSold: p.tokensSold, currencyRaised: p.currencyRaised
+        });
+        reentrant.setLbpInitializationParams(lbpParams);
+        factory.setOverrideInitializer(MockLBPInitializer(payable(address(reentrant))));
+
+        token.approve(address(strategy), totalSupply);
+        mp.token = address(token);
+        bytes memory configData =
+            _encodeConfigData(mp, brackets, _encodeMockInitializerParams(endBlock, address(0), lbpParams));
+        strategy.initializeDistribution(address(token), totalSupply, configData, bytes32(0));
+
+        vm.deal(address(reentrant), p.currencyRaised);
+        vm.roll(mp.migrationBlock);
+
+        // The failed attempt inside requestRecovery reverts wholesale, so the mock's reentered flag resets.
+        uint256 recoveryTimestamp = _armRecovery(MockLBPInitializer(payable(address(reentrant))), mp);
+        assertFalse(reentrant.reentered());
+
+        vm.warp(recoveryTimestamp);
+        vm.prank(mp.recipient);
+        strategy.recover(ILBPInitializer(address(reentrant)));
+
+        assertTrue(reentrant.reentered(), "inner reentrant call did not fire");
+        assertEq(
+            bytes4(reentrant.capturedRevertData()),
+            ReentrancyGuardTransient.Reentrancy.selector,
+            "expected inner reentrant call to revert with Reentrancy"
+        );
+        assertEq(_registeredFor(ILBPInitializer(address(reentrant))), address(0));
     }
 }

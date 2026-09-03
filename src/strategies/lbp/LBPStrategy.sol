@@ -136,13 +136,7 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
 
         // Reserve the target pool id until migration so another initializer cannot claim the same key.
         {
-            PoolId poolId = _createPoolKey(
-                    Currency.wrap(migrationParams.currency),
-                    Currency.wrap(token),
-                    migrationParams.poolParameters.fee,
-                    migrationParams.poolParameters.tickSpacing,
-                    migrationParams.poolParameters.hook
-                ).toId();
+            PoolId poolId = _createPoolKey(migrationParams).toId();
             migrationParams.poolParameters.hook.validateHook(migrationParams.poolParameters.fee, poolId, poolManager);
             if (registeredPoolIds[poolId] != address(0)) {
                 // The pool id is already reserved by another initializer. Re-launch with different pool
@@ -158,13 +152,10 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
         emit InitializerCreated(initializer, migrationParams);
     }
 
-    /// @notice Migrate the funds from the initializer and the reserve tokens to a v4 pool
-    /// @dev Best-effort path. Failures are caught by `migrate()`.
-    function tryMigrate(ILBPInitializer initializer, MigratorParameters memory migrationParams, PoolKey memory key)
-        external
+    /// @notice Sweeps the raised currency, initializes the pool, and mints the planned positions
+    function _migrate(ILBPInitializer initializer, MigratorParameters memory migrationParams, PoolKey memory key)
+        internal
     {
-        if (msg.sender != address(this)) revert OnlySelfCall();
-
         // Use the (token, currency) snapshot captured into MigratorParameters at registration.
         Currency currency = Currency.wrap(migrationParams.currency);
         Currency token = Currency.wrap(migrationParams.token);
@@ -238,16 +229,7 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
             revert MigrationNotYetAllowed(migrationBlock, _getBlockNumberish());
         }
 
-        Currency currency = Currency.wrap(migrationParams.currency);
-        Currency token = Currency.wrap(migrationParams.token);
-
-        PoolKey memory key = _createPoolKey(
-            currency,
-            token,
-            migrationParams.poolParameters.fee,
-            migrationParams.poolParameters.tickSpacing,
-            migrationParams.poolParameters.hook
-        );
+        PoolKey memory key = _createPoolKey(migrationParams);
 
         {
             PoolId poolId = key.toId();
@@ -267,33 +249,14 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
             }
         }
 
-        try this.tryMigrate(initializer, migrationParams, key) {}
-        catch (bytes memory reason) {
-            // Recover only after the recipient requested it and the delay has passed.
-            // Until then this reverts and restores the reservation cleared above.
-            uint256 recoveryTimestamp = recoveryTimestamps[initializer];
-            if (recoveryTimestamp == 0 || block.timestamp < recoveryTimestamp) {
-                revert MigrationFailed(initializer, reason);
-            }
-
-            address recipient = migrationParams.recipient;
-            uint256 tokenReserves = migrationParams.reservedTokenAmountForLP;
-
-            // Sweep any raised currency still held by the initializer and forward only the received delta.
-            uint256 currencyBefore = currency.balanceOfSelf();
-            initializer.sweepCurrency();
-            _transferCurrency(currency, recipient, currency.balanceOfSelf() - currencyBefore);
-            _transferToken(token, recipient, tokenReserves);
-
-            emit FundsRecovered(initializer, recipient, tokenReserves);
-        }
+        _migrate(initializer, migrationParams, key);
     }
 
     /// @inheritdoc ILBPStrategy
     function requestRecovery(ILBPInitializer initializer) external {
         if (poolManager.isUnlocked()) revert PoolManagerAlreadyUnlocked();
 
-        MigratorParameters storage migrationParams = _initializers[initializer];
+        MigratorParameters memory migrationParams = _initializers[initializer];
         uint64 migrationBlock = migrationParams.migrationBlock;
         if (migrationBlock == 0) revert InitializerNotRegistered(initializer);
         if (_getBlockNumberish() < migrationBlock) {
@@ -303,14 +266,47 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
         uint256 existing = recoveryTimestamps[initializer];
         if (existing != 0) revert RecoveryAlreadyRequested(initializer, existing);
 
-        // Not nonReentrant: this only calls the guarded migrate() and writes state after it returns.
-        // Any revert starts the timer. That's intentional — filtering revert reasons could strand a launch.
+        // Require the initializer to not yet be migrated, upon which the mapping is cleared.
+        if (registeredPoolIds[_createPoolKey(migrationParams).toId()] != address(initializer)) {
+            revert InitializerNotRegistered(initializer);
+        }
+
         try this.migrate(initializer) {}
-        catch {
+        catch (bytes memory reason) {
+            // If the migration fails, set the recovery timestamp
             uint256 recoveryTimestamp = block.timestamp + recoveryDelay;
             recoveryTimestamps[initializer] = recoveryTimestamp;
-            emit RecoveryRequested(initializer, recoveryTimestamp);
+            emit RecoveryRequested(initializer, recoveryTimestamp, reason);
         }
+    }
+
+    /// @inheritdoc ILBPStrategy
+    function recover(ILBPInitializer initializer) external nonReentrant {
+        MigratorParameters memory migrationParams = _initializers[initializer];
+        if (migrationParams.migrationBlock == 0) revert InitializerNotRegistered(initializer);
+        if (msg.sender != migrationParams.recipient) revert OnlyRecipient(msg.sender, migrationParams.recipient);
+
+        uint256 recoveryTimestamp = recoveryTimestamps[initializer];
+        if (recoveryTimestamp == 0) revert RecoveryNotRequested(initializer);
+        if (block.timestamp < recoveryTimestamp) revert RecoveryNotYetAllowed(recoveryTimestamp, block.timestamp);
+
+        PoolId poolId = _createPoolKey(migrationParams).toId();
+        if (registeredPoolIds[poolId] != address(initializer)) revert InitializerNotRegistered(initializer);
+        registeredPoolIds[poolId] = address(0);
+
+        Currency currency = Currency.wrap(migrationParams.currency);
+        Currency token = Currency.wrap(migrationParams.token);
+        address recipient = migrationParams.recipient;
+        uint256 tokenReserves = migrationParams.reservedTokenAmountForLP;
+
+        // Forward only the currency received from the initializer
+        uint256 currencyBefore = currency.balanceOfSelf();
+        initializer.sweepCurrency();
+        uint256 currencyRecovered = currency.balanceOfSelf() - currencyBefore;
+        _transferCurrency(currency, recipient, currencyRecovered);
+        _transferToken(token, recipient, tokenReserves);
+
+        emit FundsRecovered(initializer, recipient, currencyRecovered, tokenReserves);
     }
 
     /// @inheritdoc ILBPStrategy
@@ -502,17 +498,16 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
     }
 
     /// @notice Builds the v4 pool key for a (currency, token) pair, ordering the currencies as required by v4
-    function _createPoolKey(Currency currency, Currency token, uint24 lpFee, int24 poolTickSpacing, address hook)
-        private
-        pure
-        returns (PoolKey memory key)
-    {
+    function _createPoolKey(MigratorParameters memory migrationParams) private pure returns (PoolKey memory key) {
+        Currency currency = Currency.wrap(migrationParams.currency);
+        Currency token = Currency.wrap(migrationParams.token);
+        bool currencyIsCurrency0 = currency < token;
         key = PoolKey({
-            currency0: currency < token ? currency : token,
-            currency1: currency < token ? token : currency,
-            fee: lpFee,
-            tickSpacing: poolTickSpacing,
-            hooks: IHooks(hook)
+            currency0: currencyIsCurrency0 ? currency : token,
+            currency1: currencyIsCurrency0 ? token : currency,
+            fee: migrationParams.poolParameters.fee,
+            tickSpacing: migrationParams.poolParameters.tickSpacing,
+            hooks: IHooks(migrationParams.poolParameters.hook)
         });
         return key;
     }
