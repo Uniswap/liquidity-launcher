@@ -312,7 +312,9 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         secondsAfter = bound(secondsAfter, 0, type(uint32).max);
         vm.warp(block.timestamp + secondsAfter);
 
-        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.RecoveryNotRequested.selector, _init(initializer)));
+        vm.expectRevert(
+            abi.encodeWithSelector(ILBPStrategy.RecoveryNotYetAllowed.selector, uint256(0), block.timestamp)
+        );
         vm.prank(mp.recipient);
         strategy.recover(_init(initializer));
         assertEq(_registeredFor(_init(initializer)), address(initializer));

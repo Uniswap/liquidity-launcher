@@ -136,12 +136,9 @@ interface ILBPStrategy is IStrategy {
     /// @notice Error thrown when migrate() is called while the PoolManager is already unlocked
     error PoolManagerAlreadyUnlocked();
 
-    /// @notice Error thrown when recover() is called before requestRecovery()
-    /// @param initializer The initializer
-    error RecoveryNotRequested(ILBPInitializer initializer);
-
     /// @notice Error thrown when recover() is called before the recovery timestamp
-    /// @param recoveryTimestamp When recovery becomes available
+    /// @dev Also used when recovery was never requested (`recoveryTimestamp == 0`)
+    /// @param recoveryTimestamp When recovery becomes available, or 0 if never requested
     /// @param currentTimestamp The current block timestamp
     error RecoveryNotYetAllowed(uint256 recoveryTimestamp, uint256 currentTimestamp);
 

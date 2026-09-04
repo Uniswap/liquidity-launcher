@@ -280,8 +280,9 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
         if (msg.sender != migrationParams.recipient) revert OnlyRecipient(msg.sender, migrationParams.recipient);
 
         uint256 recoveryTimestamp = recoveryTimestamps[initializer];
-        if (recoveryTimestamp == 0) revert RecoveryNotRequested(initializer);
-        if (block.timestamp < recoveryTimestamp) revert RecoveryNotYetAllowed(recoveryTimestamp, block.timestamp);
+        if (recoveryTimestamp == 0 || block.timestamp < recoveryTimestamp) {
+            revert RecoveryNotYetAllowed(recoveryTimestamp, block.timestamp);
+        }
 
         PoolId poolId = _createPoolKey(migrationParams).toId();
         if (registeredPoolIds[poolId] != address(initializer)) revert InitializerNotRegistered(initializer);
