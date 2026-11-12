@@ -153,7 +153,7 @@ interface ILBPStrategy is IStrategy {
     error RecoveryAlreadyRequested(ILBPInitializer initializer, uint256 recoveryTimestamp);
 
     /// @notice Migrates the raised funds and tokens to a v4 pool
-    /// @dev Should NOT revert. In the event of a failure, funds can be recovered by the recipient.
+    /// @dev Reverts on failure. The recipient can then call `requestRecovery()`.
     /// @param initializer The initializer contract to seed the migration
     function migrate(ILBPInitializer initializer) external;
 
