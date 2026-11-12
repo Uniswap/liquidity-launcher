@@ -26,6 +26,7 @@ import {ILBPStrategy} from "../../interfaces/ILBPStrategy.sol";
 import {IDistributorFactory} from "../../interfaces/IDistributorFactory.sol";
 import {Plan, Position, PositionDefinition} from "../../types/PositionPlannerTypes.sol";
 import {ILBPInitializer, LBPInitializationParams} from "../../interfaces/ILBPInitializer.sol";
+import {LibCall} from "solady/utils/LibCall.sol";
 import {ReentrancyGuardTransient} from "solady/utils/ReentrancyGuardTransient.sol";
 import {SafeCastLib} from "solady/utils/SafeCastLib.sol";
 import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
@@ -54,6 +55,9 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
 
     /// @inheritdoc ILBPStrategy
     uint256 public constant RECOVERY_DELAY = 1 days;
+
+    /// @notice Maximum bytes of migrate() revert data copied into RecoveryRequested
+    uint16 private constant MAX_RECOVERY_REASON_LENGTH = 512;
 
     /// @inheritdoc ILBPStrategy
     mapping(ILBPInitializer initializer => uint256 recoveryTimestamp) public recoveryTimestamps;
@@ -265,9 +269,11 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
             revert InitializerNotRegistered(initializer);
         }
 
-        try this.migrate(initializer) {}
-        catch (bytes memory reason) {
-            // If the migration fails, set the recovery timestamp
+        // Copy only a bounded part of the revert data. A large payload must not use the gas that arms the timer.
+        (bool success,, bytes memory reason) = LibCall.tryCall(
+            address(this), 0, gasleft(), MAX_RECOVERY_REASON_LENGTH, abi.encodeCall(this.migrate, (initializer))
+        );
+        if (!success) {
             uint256 recoveryTimestamp = block.timestamp + RECOVERY_DELAY;
             recoveryTimestamps[initializer] = recoveryTimestamp;
             emit RecoveryRequested(initializer, recoveryTimestamp, reason);

@@ -46,7 +46,7 @@ interface ILBPStrategy is IStrategy {
     /// @notice Emitted when the recipient starts the recovery timer after a failed migrate attempt
     /// @param initializer The initializer whose migration failed
     /// @param recoveryTimestamp When `recover()` becomes callable
-    /// @param reason The revert data of the failed attempt
+    /// @param reason The revert data of the failed attempt, truncated to 512 bytes
     event RecoveryRequested(ILBPInitializer indexed initializer, uint256 recoveryTimestamp, bytes reason);
 
     /// @notice Error thrown when the initializer was already created

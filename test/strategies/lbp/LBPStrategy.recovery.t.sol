@@ -44,6 +44,12 @@ contract UnlockContextRecoveryRequester is IUnlockCallback {
 /// @notice A failed migrate reverts. The recipient requests recovery, waits out the delay, then recovers.
 contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
     bytes internal constant POSM_REVERT = "POSITION_MANAGER_REVERT";
+    /// @dev Mirrors the strategy's cap on revert data copied into RecoveryRequested
+    uint256 internal constant MAX_REASON_LENGTH = 512;
+    /// @dev Large enough that an unbounded copy and emit runs out of gas under REQUEST_RECOVERY_GAS
+    uint256 internal constant MAX_REVERT_DATA_LENGTH = 1_500_000;
+    /// @dev Below the 2^24 transaction gas cap (EIP-7825)
+    uint256 internal constant REQUEST_RECOVERY_GAS = 16_000_000;
 
     function _mockPosmRevert() internal {
         vm.mockCallRevert(
@@ -215,6 +221,34 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
         assertEq(mp.recipient.balance, recipientCurrencyBefore);
         assertEq(token.balanceOf(mp.recipient), recipientTokenBefore);
         assertEq(address(initializer).balance, raised);
+    }
+
+    function test_fuzz_requestRecovery_largeRevertDataArmsTimer(MigrationFuzzParams memory p, uint256 revertDataLength)
+        public
+    {
+        revertDataLength = bound(revertDataLength, 0, MAX_REVERT_DATA_LENGTH);
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(_init(initializer));
+        uint256 expectedRecoveryTimestamp = block.timestamp + strategy.RECOVERY_DELAY();
+
+        bytes memory revertData = new bytes(revertDataLength);
+        uint256 reasonLength = revertDataLength < MAX_REASON_LENGTH ? revertDataLength : MAX_REASON_LENGTH;
+        bytes memory expectedReason = new bytes(reasonLength);
+        for (uint256 i; i < reasonLength; ++i) {
+            revertData[i] = bytes1(uint8(i + 1));
+            expectedReason[i] = revertData[i];
+        }
+        vm.mockCallRevert(
+            address(POSITION_MANAGER), abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector), revertData
+        );
+
+        vm.expectEmit(true, false, false, true, address(strategy));
+        emit ILBPStrategy.RecoveryRequested(_init(initializer), expectedRecoveryTimestamp, expectedReason);
+        vm.prank(mp.recipient);
+        strategy.requestRecovery{gas: REQUEST_RECOVERY_GAS}(_init(initializer));
+
+        assertEq(strategy.recoveryTimestamps(_init(initializer)), expectedRecoveryTimestamp);
+        assertEq(_registeredFor(_init(initializer)), address(initializer));
     }
 
     function test_fuzz_requestRecovery_revertsWhenAlreadyRequested(MigrationFuzzParams memory p) public {
