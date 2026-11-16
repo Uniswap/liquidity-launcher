@@ -43,19 +43,10 @@ contract UnlockContextRecoveryRequester is IUnlockCallback {
 /// @title LBPStrategy_Recovery_Test
 /// @notice A failed migrate reverts. The recipient requests recovery, waits out the delay, then recovers.
 contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
-    bytes internal constant POSM_REVERT = "POSITION_MANAGER_REVERT";
-    /// @dev Mirrors the strategy's cap on revert data copied into RecoveryRequested
-    uint256 internal constant MAX_REASON_LENGTH = 512;
     /// @dev Large enough that an unbounded copy and emit runs out of gas under REQUEST_RECOVERY_GAS
     uint256 internal constant MAX_REVERT_DATA_LENGTH = 1_500_000;
     /// @dev Below the 2^24 transaction gas cap (EIP-7825)
     uint256 internal constant REQUEST_RECOVERY_GAS = 16_000_000;
-
-    function _mockPosmRevert() internal {
-        vm.mockCallRevert(
-            address(POSITION_MANAGER), abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector), POSM_REVERT
-        );
-    }
 
     function _init(MockLBPInitializer initializer) internal pure returns (ILBPInitializer) {
         return ILBPInitializer(address(initializer));
@@ -70,17 +61,6 @@ contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
 
     function _expectNotRegistered(ILBPInitializer initializer) internal {
         vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.InitializerNotRegistered.selector, initializer));
-    }
-
-    /// @dev Request recovery on a failing initializer. Returns the recovery timestamp.
-    function _armRecovery(MockLBPInitializer initializer, MigratorParameters memory mp)
-        internal
-        returns (uint256 recoveryTimestamp)
-    {
-        _mockPosmRevert();
-        vm.prank(mp.recipient);
-        strategy.requestRecovery(_init(initializer));
-        recoveryTimestamp = strategy.recoveryTimestamps(_init(initializer));
     }
 
     // ───────────────────────────── constructor ─────────────────────────────

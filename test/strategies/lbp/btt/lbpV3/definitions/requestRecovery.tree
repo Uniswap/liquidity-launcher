@@ -1,0 +1,24 @@
+RequestRecoveryTest
+├── when the PoolManager is unlocked
+│   └── it reverts with {PoolManagerAlreadyUnlocked}
+├── when initializer is unregistered (migrationBlock is 0)
+│   └── it reverts with {InitializerNotRegistered}
+├── when block.number is LT migrationBlock
+│   └── it reverts with {MigrationNotYetAllowed}
+└── when block.number is GTE migrationBlock
+    ├── when caller is not the recipient
+    │   └── it reverts with {OnlyRecipient}
+    ├── when recovery was already requested
+    │   └── it reverts with {RecoveryAlreadyRequested}
+    ├── when initializer was already migrated
+    │   └── it reverts with {InitializerNotRegistered}
+    └── when the reservation is held
+        ├── when the migrate attempt succeeds
+        │   ├── it migrates the initializer
+        │   └── it does not set a recovery timestamp
+        └── when the migrate attempt reverts
+            ├── it sets the recovery timestamp to block.timestamp + RECOVERY_DELAY
+            ├── it emits {RecoveryRequested} with the revert data
+            ├── it leaves funds and the reservation untouched
+            └── when the revert data is longer than 512 bytes
+                └── it emits only the first 512 bytes

@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {LBPStrategyTestBase} from "../../../base/LBPStrategyTestBase.sol";
+import {ILBPStrategy} from "../../../../../../src/interfaces/ILBPStrategy.sol";
+import {ILBPInitializer} from "../../../../../../src/interfaces/ILBPInitializer.sol";
+import {MigratorParameters} from "../../../../../../src/libraries/MigratorParams.sol";
+import {MockLBPInitializer} from "test/mocks/MockLBPInitializer.sol";
+import {MockERC20} from "test/mocks/MockERC20.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+
+/// @title RequestRecoveryTest
+/// @notice BTT tests for LBPStrategy.requestRecovery
+///
+/// requestRecovery
+/// ├── when the PoolManager is unlocked
+/// │   └── it reverts with PoolManagerAlreadyUnlocked
+/// ├── when initializer is unregistered (migrationBlock == 0)
+/// │   └── it reverts with InitializerNotRegistered
+/// ├── when block.number < migrationBlock
+/// │   └── it reverts with MigrationNotYetAllowed
+/// └── when block.number >= migrationBlock
+///     ├── when caller != recipient
+///     │   └── it reverts with OnlyRecipient
+///     ├── when recovery was already requested
+///     │   └── it reverts with RecoveryAlreadyRequested
+///     ├── when initializer was already migrated
+///     │   └── it reverts with InitializerNotRegistered
+///     └── when the reservation is held
+///         ├── when the migrate attempt succeeds
+///         │   ├── it migrates the initializer
+///         │   └── it does not set a recovery timestamp
+///         └── when the migrate attempt reverts
+///             ├── it sets the recovery timestamp to block.timestamp + RECOVERY_DELAY
+///             ├── it emits RecoveryRequested with the revert data
+///             ├── it leaves funds and the reservation untouched
+///             └── when the revert data is longer than 512 bytes
+///                 └── it emits only the first 512 bytes
+contract RequestRecoveryTest is LBPStrategyTestBase, IUnlockCallback {
+    /// @notice Calls requestRecovery as the recipient while the PoolManager is unlocked
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        vm.prank(recipient);
+        strategy.requestRecovery(abi.decode(data, (ILBPInitializer)));
+        return "";
+    }
+
+    function test_WhenPoolManagerIsUnlocked(MigrationFuzzParams memory p) public {
+        // it reverts with {PoolManagerAlreadyUnlocked}
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+
+        vm.expectRevert(ILBPStrategy.PoolManagerAlreadyUnlocked.selector);
+        POOL_MANAGER.unlock(abi.encode(initializer));
+    }
+
+    function test_WhenInitializerIsUnregistered(address unregistered) public {
+        // it reverts with {InitializerNotRegistered}
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.InitializerNotRegistered.selector, unregistered));
+        strategy.requestRecovery(ILBPInitializer(unregistered));
+    }
+
+    function test_WhenBlockIsLTMigrationBlock(MigrationFuzzParams memory p, uint64 currentBlock) public {
+        // it reverts with {MigrationNotYetAllowed}
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(ILBPInitializer(address(initializer)));
+        currentBlock = uint64(bound(currentBlock, 0, mp.migrationBlock - 1));
+        vm.roll(currentBlock);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(ILBPStrategy.MigrationNotYetAllowed.selector, mp.migrationBlock, currentBlock)
+        );
+        vm.prank(mp.recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+    }
+
+    modifier whenBlockIsGTEMigrationBlock() {
+        _;
+    }
+
+    function test_WhenCallerIsNotRecipient(MigrationFuzzParams memory p, address caller)
+        public
+        whenBlockIsGTEMigrationBlock
+    {
+        // it reverts with {OnlyRecipient}
+        vm.assume(caller != recipient);
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.OnlyRecipient.selector, caller, recipient));
+        vm.prank(caller);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+    }
+
+    function test_WhenRecoveryWasAlreadyRequested(MigrationFuzzParams memory p) public whenBlockIsGTEMigrationBlock {
+        // it reverts with {RecoveryAlreadyRequested}
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        MigratorParameters memory mp = strategy.initializers(ILBPInitializer(address(initializer)));
+        uint256 recoveryTimestamp = _armRecovery(initializer, mp);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ILBPStrategy.RecoveryAlreadyRequested.selector, ILBPInitializer(address(initializer)), recoveryTimestamp
+            )
+        );
+        vm.prank(mp.recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+    }
+
+    function test_WhenInitializerWasAlreadyMigrated(MigrationFuzzParams memory p) public whenBlockIsGTEMigrationBlock {
+        // it reverts with {InitializerNotRegistered}
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        strategy.migrate(ILBPInitializer(address(initializer)));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ILBPStrategy.InitializerNotRegistered.selector, ILBPInitializer(address(initializer))
+            )
+        );
+        vm.prank(recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+    }
+
+    modifier whenReservationIsHeld() {
+        _;
+    }
+
+    function test_WhenMigrateAttemptSucceeds_migratesWithoutTimer(MigrationFuzzParams memory p)
+        public
+        whenBlockIsGTEMigrationBlock
+        whenReservationIsHeld
+    {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+
+        // it migrates the initializer
+        vm.expectEmit(true, false, false, false, address(strategy));
+        emit ILBPStrategy.Migrated(
+            ILBPInitializer(address(initializer)),
+            PoolKey(Currency.wrap(address(0)), Currency.wrap(address(0)), 0, 0, IHooks(address(0))),
+            0,
+            bytes("")
+        );
+        vm.prank(recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(0));
+
+        // it does not set a recovery timestamp
+        assertEq(strategy.recoveryTimestamps(ILBPInitializer(address(initializer))), 0);
+    }
+
+    modifier whenMigrateAttemptReverts() {
+        _;
+    }
+
+    function test_WhenMigrateAttemptReverts_startsRecoveryTimer(MigrationFuzzParams memory p, uint64 timestamp)
+        public
+        whenBlockIsGTEMigrationBlock
+        whenReservationIsHeld
+        whenMigrateAttemptReverts
+    {
+        (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
+        uint256 raised = initializer.lbpInitializationParams().currencyRaised;
+        uint256 recipientCurrencyBefore = recipient.balance;
+        uint256 recipientTokenBefore = token.balanceOf(recipient);
+        uint256 strategyTokenBefore = token.balanceOf(address(strategy));
+        vm.warp(timestamp);
+        uint256 expectedRecoveryTimestamp = uint256(timestamp) + strategy.RECOVERY_DELAY();
+        _mockPosmRevert();
+
+        // it emits {RecoveryRequested} with the revert data
+        vm.expectEmit(true, false, false, true, address(strategy));
+        emit ILBPStrategy.RecoveryRequested(
+            ILBPInitializer(address(initializer)), expectedRecoveryTimestamp, POSM_REVERT
+        );
+        vm.prank(recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+
+        // it sets the recovery timestamp to block.timestamp + RECOVERY_DELAY
+        assertEq(strategy.recoveryTimestamps(ILBPInitializer(address(initializer))), expectedRecoveryTimestamp);
+
+        // it leaves funds and the reservation untouched
+        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(initializer));
+        assertEq(address(initializer).balance, raised);
+        assertEq(recipient.balance, recipientCurrencyBefore);
+        assertEq(token.balanceOf(recipient), recipientTokenBefore);
+        assertEq(token.balanceOf(address(strategy)), strategyTokenBefore);
+    }
+
+    function test_WhenRevertDataIsLongerThan512Bytes_truncatesReason(
+        MigrationFuzzParams memory p,
+        uint256 revertDataLength
+    ) public whenBlockIsGTEMigrationBlock whenReservationIsHeld whenMigrateAttemptReverts {
+        // it emits only the first 512 bytes
+        revertDataLength = bound(revertDataLength, MAX_REASON_LENGTH + 1, 4 * MAX_REASON_LENGTH);
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+
+        bytes memory revertData = new bytes(revertDataLength);
+        bytes memory expectedReason = new bytes(MAX_REASON_LENGTH);
+        for (uint256 i; i < revertDataLength; ++i) {
+            revertData[i] = bytes1(uint8(i + 1));
+            if (i < MAX_REASON_LENGTH) expectedReason[i] = revertData[i];
+        }
+        vm.mockCallRevert(
+            address(POSITION_MANAGER), abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector), revertData
+        );
+
+        vm.expectEmit(true, false, false, true, address(strategy));
+        emit ILBPStrategy.RecoveryRequested(
+            ILBPInitializer(address(initializer)), block.timestamp + strategy.RECOVERY_DELAY(), expectedReason
+        );
+        vm.prank(recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+    }
+}
