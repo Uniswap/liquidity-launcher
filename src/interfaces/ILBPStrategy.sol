@@ -44,9 +44,10 @@ interface ILBPStrategy is IStrategy {
     );
 
     /// @notice Emitted when the recipient starts the recovery timer after a failed migrate attempt
-    /// @param initializer The initializer whose migration failed
+    /// @param initializer The initializer for which recovery was requested
     /// @param recoveryTimestamp When `recover()` becomes callable
-    /// @param reason The revert data of the failed attempt, truncated to 512 bytes
+    /// @param reason The failed attempt's revert data, truncated to 512 bytes. Informational only: a starved
+    ///        attempt can leave empty data or a wrapped error such as v4's `WrappedError`
     event RecoveryRequested(ILBPInitializer indexed initializer, uint256 recoveryTimestamp, bytes reason);
 
     /// @notice Error thrown when the initializer was already created
@@ -153,17 +154,20 @@ interface ILBPStrategy is IStrategy {
     error RecoveryAlreadyRequested(ILBPInitializer initializer, uint256 recoveryTimestamp);
 
     /// @notice Migrates the raised funds and tokens to a v4 pool
-    /// @dev Reverts on failure. The recipient can then call `requestRecovery()`.
+    /// @dev Callable by anyone after `migrationBlock` until `migrate()` or `recover()` consumes the reservation.
+    ///      Reverts on any failure, so a call with too little gas changes nothing and can be retried.
     /// @param initializer The initializer contract to seed the migration
     function migrate(ILBPInitializer initializer) external;
 
-    /// @notice Starts the recovery timer after a failed migration attempt. Recipient only
-    /// @dev Tries `migrate()` first and begins recovery on failure.
+    /// @notice Tries `migrate()` and, if that attempt reverts, starts the recovery timer. Recipient only
+    /// @dev The caller picks the gas, and a starved attempt also starts the timer, so a started timer does not mean
+    ///      migration is impossible. It opens a `RECOVERY_DELAY` window in which anyone can still call `migrate()`.
+    ///      Both outcomes succeed; to migrate, call `migrate()` instead.
     /// @param initializer The initializer to request recovery for
     function requestRecovery(ILBPInitializer initializer) external;
 
     /// @notice Returns the raised currency and reserved LP tokens to the recipient. Recipient only
-    /// @dev Requires a recovery request whose timestamp has passed. Consumes the reservation
+    /// @dev Requires a recovery request whose timestamp has passed. Does not retry migration. Consumes the reservation
     /// @param initializer The initializer to recover
     function recover(ILBPInitializer initializer) external;
 

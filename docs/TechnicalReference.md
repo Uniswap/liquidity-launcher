@@ -154,11 +154,23 @@ If any step fails, `migrate()` reverts with the underlying error and leaves the 
 Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy uses a fixed `RECOVERY_DELAY` of 1 day.
 
 1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + RECOVERY_DELAY` and emits `RecoveryRequested` with the first 512 bytes of the revert data.
-2. `recover(initializer)` is allowed once `block.timestamp >= recoveryTimestamp`. It consumes the reservation, sweeps any raised currency still held by the initializer, forwards that currency plus the held `reservedTokenAmountForLP` to `recipient`, and emits `FundsRecovered`. It does not test whether `migrate()` would succeed.
+2. `recover(initializer)` is allowed once `block.timestamp >= recoveryTimestamp`. It consumes the reservation, sweeps any raised currency still held by the initializer, forwards that currency plus the held `reservedTokenAmountForLP` to `recipient`, and emits `FundsRecovered`. It does not retry migration or test whether `migrate()` would succeed.
 
 `migrate()` stays callable by anyone until either `migrate()` or `recover()` consumes the reservation. The first call to consume it wins. Recovery only returns assets; it creates no v4 position — any desired liquidity must be created manually afterwards. Because each initializer's reservation is consumable exactly once, one initializer's recovery cannot reach another initializer's reserves for the same token.
 
 This prevents funds from being stuck behind a migration path that will never become valid, while giving keepers a full `RECOVERY_DELAY` to complete an honest migration.
+
+**A started timer does not mean migration is impossible.** The recipient chooses the gas for the attempt inside `requestRecovery()`, and an attempt that runs out of gas starts the timer like any other failure. Since the Glamsterdam gas changes (EIP-8037/8038), this works at almost any gas limit below what the migration needs, because a reverted call hands its state gas back to the caller. On earlier rules it already works in a narrower range. The emitted `reason` can be empty, or a wrapped error that looks like a real failure. The strategy has no gas floor on purpose: any fixed number would encode current gas prices, and there is no owner to update one.
+
+**What protects bidders** is that `migrate()` stays callable by anyone until `recover()` consumes the reservation, even after `RECOVERY_DELAY`. A launch is unwound without a pool only if nobody migrates it in time. Operators should migrate each launch as soon as `migrationBlock` is reached, and watch `RecoveryRequested` for launches that haven't migrated.
+
+**Integrators and keepers:**
+
+- To migrate, call `migrate()`. It reverts on any failure, so estimating its gas is safe.
+- Don't use `requestRecovery()` to migrate. Both of its outcomes succeed, so a gas estimate can land on the one that starts the timer. Call it only after `migrate()` reverts in a simulation with a generous gas limit, and send it with at least that limit.
+- Tell outcomes apart by their logs (`Migrated` or `RecoveryRequested`), not by whether the call succeeded.
+- Before calling `recover()`, simulate `migrate()` with a generous limit, and migrate instead if it succeeds.
+- Re-estimate gas after the fork. A migration needing more than 2^24 gas in total only succeeds with a transaction gas limit above 2^24; the excess becomes the state-gas reservoir.
 
 **Note:** To optimize gas costs, minimal dust amounts may be foregone and locked in the PoolManager rather than swept at the end of migration.
 
@@ -166,7 +178,7 @@ This prevents funds from being stuck behind a migration path that will never bec
 
 The strategy is written to make migration difficult to grief, but it cannot guarantee that every configured launch can create v4 liquidity. Treat migration safety as part of launch validation, especially when a launcher presents auctions as curated or safe.
 
-`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. `recover()` itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can).
+`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. `recover()` itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can). Force-send first tries the recipient's `receive()` with a fixed stipend; if that writes a new storage slot under Glamsterdam prices, the stipend can be too small and the ETH is delivered via `SELFDESTRUCT` instead, so `receive()` never runs.
 
 The migration attempt can fail when, among other causes:
 

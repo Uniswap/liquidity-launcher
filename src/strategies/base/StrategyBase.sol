@@ -26,6 +26,8 @@ abstract contract StrategyBase {
         address feeController = poolManager.protocolFeeController();
         // Skip if the fee controller is not set
         if (feeController == address(0)) return (false, "");
+        // Best-effort: a failure is ignored so a broken fee controller cannot block migration. Starving this call
+        // cannot skip the fee update without also reverting the rest of migrate(), because EIP-150 leaves only 1/64.
         (success, data) = feeController.call(abi.encodeWithSelector(_TRIGGER_FEE_UPDATE_SELECTOR, key));
     }
 }

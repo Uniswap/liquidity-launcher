@@ -269,6 +269,8 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
             revert InitializerNotRegistered(initializer);
         }
 
+        // A failure here does not prove migration is impossible: the caller picks the gas and can starve the attempt.
+        // Bidders rely on anyone being able to call migrate() until recover() consumes the reservation.
         // Copy only a bounded part of the revert data. A large payload must not use the gas that arms the timer.
         (bool success,, bytes memory reason) = LibCall.tryCall(
             address(this), 0, gasleft(), MAX_RECOVERY_REASON_LENGTH, abi.encodeCall(this.migrate, (initializer))
