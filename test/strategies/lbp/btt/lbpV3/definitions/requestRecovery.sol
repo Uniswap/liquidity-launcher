@@ -8,6 +8,7 @@ import {MigratorParameters} from "../../../../../../src/libraries/MigratorParams
 import {MockLBPInitializer} from "test/mocks/MockLBPInitializer.sol";
 import {MockERC20} from "test/mocks/MockERC20.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -19,6 +20,9 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 /// requestRecovery
 /// ├── when the PoolManager is unlocked
 /// │   └── it reverts with PoolManagerAlreadyUnlocked
+/// ├── when the PositionManager locker is set
+/// │   ├── it reverts with PositionManagerLocked
+/// │   └── it does not set a recovery timestamp
 /// ├── when initializer is unregistered (migrationBlock == 0)
 /// │   └── it reverts with InitializerNotRegistered
 /// ├── when block.number < migrationBlock
@@ -54,6 +58,24 @@ contract RequestRecoveryTest is LBPStrategyTestBase, IUnlockCallback {
 
         vm.expectRevert(ILBPStrategy.PoolManagerAlreadyUnlocked.selector);
         POOL_MANAGER.unlock(abi.encode(initializer));
+    }
+
+    function test_WhenPositionManagerLockerIsSet(MigrationFuzzParams memory p) public {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        vm.mockCall(
+            address(POSITION_MANAGER),
+            abi.encodeWithSelector(IMsgSender.msgSender.selector),
+            abi.encode(address(0xBEEF))
+        );
+
+        // it reverts with {PositionManagerLocked}
+        vm.expectRevert(ILBPStrategy.PositionManagerLocked.selector);
+        vm.prank(recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+
+        // it does not set a recovery timestamp
+        assertEq(strategy.recoveryTimestamps(ILBPInitializer(address(initializer))), 0);
+        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(initializer));
     }
 
     function test_WhenInitializerIsUnregistered(address unregistered) public {

@@ -1,6 +1,9 @@
 RequestRecoveryTest
 ├── when the PoolManager is unlocked
 │   └── it reverts with {PoolManagerAlreadyUnlocked}
+├── when the PositionManager locker is set
+│   ├── it reverts with {PositionManagerLocked}
+│   └── it does not set a recovery timestamp
 ├── when initializer is unregistered (migrationBlock is 0)
 │   └── it reverts with {InitializerNotRegistered}
 ├── when block.number is LT migrationBlock

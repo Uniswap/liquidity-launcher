@@ -14,6 +14,8 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 
 /// @title LBPStrategy_Recovery_Test
 /// @notice A failed migrate reverts. The recipient requests recovery, waits out the delay, then recovers.
+/// @dev Access/timing cases for requestRecovery and recover live in BTT. This file keeps cross-cutting
+///      migrate/recover interactions (including large revert-data gas behavior).
 contract LBPStrategy_Recovery_Test is LBPStrategyTestBase {
     /// @dev Large enough that an unbounded copy and emit runs out of gas under REQUEST_RECOVERY_GAS
     uint256 internal constant MAX_REVERT_DATA_LENGTH = 1_500_000;

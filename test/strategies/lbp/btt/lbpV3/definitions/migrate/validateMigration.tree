@@ -1,4 +1,7 @@
 ValidateMigrationTest
+├── when the PositionManager locker is set
+│   ├── it reverts with {PositionManagerLocked}
+│   └── it leaves the reservation untouched
 ├── when initializer is unregistered (migrationBlock is 0)
 │   └── it reverts with {InitializerNotRegistered}
 ├── when initializer was already migrated (registeredPoolIds cleared, migrationBlock is nonzero)

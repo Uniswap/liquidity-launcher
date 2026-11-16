@@ -137,6 +137,9 @@ interface ILBPStrategy is IStrategy {
     /// @notice Error thrown when migrate() is called while the PoolManager is already unlocked
     error PoolManagerAlreadyUnlocked();
 
+    /// @notice Error thrown when migrate() or requestRecovery() is called while the PositionManager locker is set
+    error PositionManagerLocked();
+
     /// @notice Error thrown when recover() is called before the recovery timestamp
     /// @dev Also used when recovery was never requested (`recoveryTimestamp == 0`)
     /// @param recoveryTimestamp When recovery becomes available, or 0 if never requested
@@ -162,7 +165,8 @@ interface ILBPStrategy is IStrategy {
     /// @notice Tries `migrate()` and, if that attempt reverts, starts the recovery timer. Recipient only
     /// @dev The caller picks the gas, and a starved attempt also starts the timer, so a started timer does not mean
     ///      migration is impossible. It opens a `RECOVERY_DELAY` window in which anyone can still call `migrate()`.
-    ///      Both outcomes succeed; to migrate, call `migrate()` instead.
+    ///      Both outcomes succeed; to migrate, call `migrate()` instead. Reverts without arming the timer when the
+    ///      PoolManager is unlocked or the PositionManager locker is set.
     /// @param initializer The initializer to request recovery for
     function requestRecovery(ILBPInitializer initializer) external;
 

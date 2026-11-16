@@ -13,6 +13,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {BlockNumberish} from "@uniswap/blocknumberish/src/BlockNumberish.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -217,6 +218,9 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
     function migrate(ILBPInitializer initializer) external nonReentrant {
         // Migration opens its own PoolManager unlock, so a call from within an active unlock cannot mint liquidity.
         if (poolManager.isUnlocked()) revert PoolManagerAlreadyUnlocked();
+        // PositionManager.modifyLiquiditiesWithoutUnlock sets its locker without unlocking the
+        // PoolManager, so isUnlocked() does not cover that path.
+        _requireNotPositionManagerLocked();
 
         MigratorParameters memory migrationParams = _initializers[initializer];
 
@@ -253,6 +257,9 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
     /// @inheritdoc ILBPStrategy
     function requestRecovery(ILBPInitializer initializer) external {
         if (poolManager.isUnlocked()) revert PoolManagerAlreadyUnlocked();
+        // Check before the migrate attempt. Inside the PositionManager lock, migrate() reverts, and the
+        // failure would arm the timer for a launch that can still migrate outside the lock.
+        _requireNotPositionManagerLocked();
 
         MigratorParameters memory migrationParams = _initializers[initializer];
         uint64 migrationBlock = migrationParams.migrationBlock;
@@ -310,6 +317,11 @@ contract LBPStrategy is BlockNumberish, SelfInitializerMixin, ILBPStrategy, Reen
         _transferToken(token, recipient, tokenReserves);
 
         emit FundsRecovered(initializer, recipient, currencyRecovered, tokenReserves);
+    }
+
+    /// @dev `PositionManager.msgSender()` is the periphery locker: address(0) outside `modifyLiquidities*`.
+    function _requireNotPositionManagerLocked() private view {
+        if (IMsgSender(address(positionManager)).msgSender() != address(0)) revert PositionManagerLocked();
     }
 
     /// @inheritdoc ILBPStrategy

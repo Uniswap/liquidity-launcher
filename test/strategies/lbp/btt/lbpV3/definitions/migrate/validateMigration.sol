@@ -14,6 +14,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {MockV4FeeAdapter} from "test/mocks/MockV4FeeAdapter.sol";
 
@@ -21,6 +22,9 @@ import {MockV4FeeAdapter} from "test/mocks/MockV4FeeAdapter.sol";
 /// @notice BTT tests for LBPStrategy.migrate validation
 ///
 /// migrate
+/// ├── when the PositionManager locker is set
+/// │   ├── it reverts with PositionManagerLocked
+/// │   └── it leaves the reservation untouched
 /// ├── when initializer is unregistered (migrationBlock == 0)
 /// │   └── it reverts with InitializerNotRegistered(initializer)
 /// ├── when initializer was already migrated (registeredPoolIds cleared, migrationBlock != 0)
@@ -50,6 +54,23 @@ import {MockV4FeeAdapter} from "test/mocks/MockV4FeeAdapter.sol";
 contract ValidateMigrationTest is LBPStrategyTestBase {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
+
+    function test_WhenPositionManagerLockerIsSet(MigrationFuzzParams memory p) public {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        vm.mockCall(
+            address(POSITION_MANAGER),
+            abi.encodeWithSelector(IMsgSender.msgSender.selector),
+            abi.encode(address(0xBEEF))
+        );
+
+        // it reverts with {PositionManagerLocked}
+        vm.expectRevert(ILBPStrategy.PositionManagerLocked.selector);
+        strategy.migrate(ILBPInitializer(address(initializer)));
+
+        // it leaves the reservation untouched
+        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(initializer));
+        assertEq(strategy.recoveryTimestamps(ILBPInitializer(address(initializer))), 0);
+    }
 
     function test_WhenInitializerIsInitializerNotRegistered(uint64 _currentBlock, uint128 _tokensSold) public {
         // it reverts with {InitializerNotRegistered}
