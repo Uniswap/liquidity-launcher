@@ -166,7 +166,7 @@ interface ILBPStrategy is IStrategy {
     /// @dev The caller picks the gas, and a starved attempt also starts the timer, so a started timer does not mean
     ///      migration is impossible. It opens a `RECOVERY_DELAY` window in which anyone can still call `migrate()`.
     ///      Both outcomes succeed; to migrate, call `migrate()` instead. Reverts without arming the timer when the
-    ///      PoolManager is unlocked or the PositionManager locker is set.
+    ///      PoolManager is unlocked, the PositionManager locker is set, or another strategy call is in progress.
     /// @param initializer The initializer to request recovery for
     function requestRecovery(ILBPInitializer initializer) external;
 

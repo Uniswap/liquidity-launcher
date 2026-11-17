@@ -153,7 +153,7 @@ If any step fails, `migrate()` reverts with the underlying error and leaves the 
 
 Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy uses a fixed `RECOVERY_DELAY` of 1 day.
 
-1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + RECOVERY_DELAY` and emits `RecoveryRequested` with the first 512 bytes of the revert data. Before that try it reverts, without arming the timer, if the PoolManager is unlocked (`PoolManagerAlreadyUnlocked`) or if the PositionManager locker is set (`PositionManagerLocked`). `migrate()` has no failure catch and does not move funds when it reverts.
+1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + RECOVERY_DELAY` and emits `RecoveryRequested` with the first 512 bytes of the revert data. Before that try it reverts, without arming the timer, if the PoolManager is unlocked (`PoolManagerAlreadyUnlocked`), if the PositionManager locker is set (`PositionManagerLocked`), or if another strategy call holds the reentrancy guard (`Reentrancy`). `migrate()` has no failure catch and does not move funds when it reverts.
 2. `recover(initializer)` is allowed once `block.timestamp >= recoveryTimestamp`. It consumes the reservation, sweeps any raised currency still held by the initializer, forwards that currency plus the held `reservedTokenAmountForLP` to `recipient`, and emits `FundsRecovered`. It does not retry migration or test whether `migrate()` would succeed.
 
 `migrate()` stays callable by anyone until either `migrate()` or `recover()` consumes the reservation. The first call to consume it wins. Recovery only returns assets; it creates no v4 position — any desired liquidity must be created manually afterwards. Because each initializer's reservation is consumable exactly once, one initializer's recovery cannot reach another initializer's reserves for the same token.
@@ -178,7 +178,7 @@ This prevents funds from being stuck behind a migration path that will never bec
 
 The strategy is written to make migration difficult to grief, but it cannot guarantee that every configured launch can create v4 liquidity. Treat migration safety as part of launch validation, especially when a launcher presents auctions as curated or safe.
 
-`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. `recover()` itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can). Force-send first tries the recipient's `receive()` with a fixed stipend; if that writes a new storage slot under Glamsterdam prices, the stipend can be too small and the ETH is delivered via `SELFDESTRUCT` instead, so `receive()` never runs.
+`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. `recover()` itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can). Force-send first tries the recipient's `receive()` with a fixed stipend; if that writes a new storage slot under Glamsterdam prices, the stipend can be too small and the ETH is delivered via `SELFDESTRUCT` instead, so `receive()` never runs. `recover()` also reverts while the initializer's `sweepCurrency()` reverts, for example when the protocol fee recipient rejects the currency. Governance repairs this case with a recipient that accepts the currency.
 
 The migration attempt can fail when, among other causes:
 
@@ -188,6 +188,8 @@ The migration attempt can fail when, among other causes:
 - **Pool or PositionManager state at migration time:** definitions that were valid at initialization can still fail during mint execution at the discovered price.
 
 When recovery succeeds, no v4 LP is created by the strategy; the raised currency and reserved LP tokens are returned to `recipient`.
+
+**The launch creator controls migration liveness.** The creator chooses the token, the hook, and the `recipient`. A token or hook that always reverts blocks every `migrate()` call, so keepers cannot migrate during `RECOVERY_DELAY`. The recipient then recovers the LP share of the raise and the reserved LP tokens, and bidders get no pool. The strategy does not prevent this: the hook check proves only the `BEFORE_INITIALIZE` gate, and a custom hook can revert in any callback, `beforeInitialize` included. Before a launch is shown to bidders as safe, vet its token and hook.
 
 ### LBP Hook Requirement
 
@@ -287,6 +289,8 @@ flowchart TD
 ## Important Safety Notes
 
 ⚠️ **Rebasing tokens and fee-on-transfer tokens are NOT compatible with LiquidityLauncher.** The system is designed for standard ERC20 tokens and will not function correctly with tokens that have dynamic balances or transfer fees.
+
+⚠️ **Do not pair a native currency with its own ERC20 view.** On some chains the native currency also has an ERC20 interface over the same balance, for example native USDC on Arc. If an LBP launches that ERC20 view as the token against the native currency, migration miscounts the leftovers and strands raised funds in the strategy.
 
 ⚠️ **Always batch token acquisition and distribution inside a single `multicall`.** The launcher uses a pull-based hand-off: tokens must already be in the launcher when `distributeToken` is called. If tokens sit in the launcher between transactions — for example, because you `createToken(recipient=launcher)` or `depositToken` in one tx and `distributeToken` in another — **any caller can call `distributeToken` on them with an arbitrary strategy and arbitrary parameters and steal them.** The supported flows are:
 

@@ -8,8 +8,9 @@ import {MockLBPInitializer} from "./MockLBPInitializer.sol";
 
 /// @notice Adversarial initializer that reenters the strategy from inside `sweepCurrency`.
 /// By default it reenters `strategy.migrate(self)`. With `setReenterViaRecover(true)` it reenters
-/// `strategy.recover(self)` instead. Both entrypoints are `nonReentrant` (transient reentrancy guard), so the
-/// inner call must revert with ReentrancyGuardTransient.Reentrancy before reaching any reservation/state checks.
+/// `strategy.recover(self)` instead. With `setReenterViaRequestRecovery(target)` it reenters
+/// `strategy.requestRecovery(target)`. Each inner call must revert with ReentrancyGuardTransient.Reentrancy before
+/// it reaches any reservation/state checks.
 contract MockReentrantInitializer is MockLBPInitializer {
     using CurrencyLibrary for Currency;
 
@@ -17,6 +18,7 @@ contract MockReentrantInitializer is MockLBPInitializer {
 
     bool public reentered;
     bool public reenterViaRecover;
+    ILBPInitializer public requestRecoveryTarget;
     bytes public capturedRevertData;
 
     constructor(
@@ -36,12 +38,22 @@ contract MockReentrantInitializer is MockLBPInitializer {
         reenterViaRecover = _viaRecover;
     }
 
+    function setReenterViaRequestRecovery(ILBPInitializer _target) external {
+        requestRecoveryTarget = _target;
+    }
+
     function sweepCurrency() external override {
         sweepCurrencyCalled = true;
         if (!reentered) {
             reentered = true;
             // Attempt a reentrant call on self and capture the revert reason.
-            if (reenterViaRecover) {
+            if (address(requestRecoveryTarget) != address(0)) {
+                try strategy.requestRecovery(requestRecoveryTarget) {
+                    capturedRevertData = hex"";
+                } catch (bytes memory reason) {
+                    capturedRevertData = reason;
+                }
+            } else if (reenterViaRecover) {
                 try strategy.recover(ILBPInitializer(address(this))) {
                     capturedRevertData = hex"";
                 } catch (bytes memory reason) {

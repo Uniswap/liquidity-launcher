@@ -6,7 +6,9 @@ import {ILBPStrategy} from "../../../../../../src/interfaces/ILBPStrategy.sol";
 import {ILBPInitializer} from "../../../../../../src/interfaces/ILBPInitializer.sol";
 import {MigratorParameters} from "../../../../../../src/libraries/MigratorParams.sol";
 import {MockLBPInitializer} from "test/mocks/MockLBPInitializer.sol";
+import {MockReentrantInitializer} from "test/mocks/MockReentrantInitializer.sol";
 import {MockERC20} from "test/mocks/MockERC20.sol";
+import {ReentrancyGuardTransient} from "solady/utils/ReentrancyGuardTransient.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
@@ -22,6 +24,9 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 /// │   └── it reverts with PoolManagerAlreadyUnlocked
 /// ├── when the PositionManager locker is set
 /// │   ├── it reverts with PositionManagerLocked
+/// │   └── it does not set a recovery timestamp
+/// ├── when another strategy call holds the reentrancy guard
+/// │   ├── it reverts with Reentrancy
 /// │   └── it does not set a recovery timestamp
 /// ├── when initializer is unregistered (migrationBlock == 0)
 /// │   └── it reverts with InitializerNotRegistered
@@ -76,6 +81,41 @@ contract RequestRecoveryTest is LBPStrategyTestBase, IUnlockCallback {
         // it does not set a recovery timestamp
         assertEq(strategy.recoveryTimestamps(ILBPInitializer(address(initializer))), 0);
         assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(initializer));
+    }
+
+    function test_WhenStrategyReentrancyGuardIsHeld(MigrationFuzzParams memory p) public {
+        // The initializer of launch A is the recipient of launch B. It calls requestRecovery(B) from
+        // inside migrate(A), after the external lock checks pass.
+        // Keep migration block A far below uint64 max, so that launch B can open one block after it.
+        p.endBlock = uint64(bound(p.endBlock, block.number, type(uint32).max));
+        p.migrationBlock = uint64(bound(p.migrationBlock, p.endBlock + 1, uint64(type(uint32).max) + 1));
+        (MockLBPInitializer initializerA,) = _setupForMigration(p);
+
+        (MigratorParameters memory mpB, uint128 totalSupplyB,,) = _boundMigratorParams(p);
+        mpB.recipient = address(initializerA);
+        mpB.migrationBlock = uint64(block.number) + 1;
+        (MockLBPInitializer initializerB,) =
+            _initializeWith(mpB, totalSupplyB, uint64(block.number), _boundBrackets(p.bpParams));
+        vm.roll(mpB.migrationBlock);
+
+        // vm.etch keeps the storage of the initializer. The strategy address is an immutable in the runtime code.
+        MockReentrantInitializer reentrant = MockReentrantInitializer(payable(address(initializerA)));
+        vm.etch(
+            address(reentrant),
+            address(new MockReentrantInitializer(address(0), address(0), 0, address(0), address(0), 0, 0, strategy))
+            .code
+        );
+        reentrant.setReenterViaRequestRecovery(ILBPInitializer(address(initializerB)));
+
+        strategy.migrate(ILBPInitializer(address(initializerA)));
+
+        // it reverts with {Reentrancy}
+        assertTrue(reentrant.reentered());
+        assertEq(bytes4(reentrant.capturedRevertData()), ReentrancyGuardTransient.Reentrancy.selector);
+
+        // it does not set a recovery timestamp
+        assertEq(strategy.recoveryTimestamps(ILBPInitializer(address(initializerB))), 0);
+        assertEq(_registeredFor(ILBPInitializer(address(initializerB))), address(initializerB));
     }
 
     function test_WhenInitializerIsUnregistered(address unregistered) public {

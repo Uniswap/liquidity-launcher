@@ -4,6 +4,9 @@ RequestRecoveryTest
 ├── when the PositionManager locker is set
 │   ├── it reverts with {PositionManagerLocked}
 │   └── it does not set a recovery timestamp
+├── when another strategy call holds the reentrancy guard
+│   ├── it reverts with {Reentrancy}
+│   └── it does not set a recovery timestamp
 ├── when initializer is unregistered (migrationBlock is 0)
 │   └── it reverts with {InitializerNotRegistered}
 ├── when block.number is LT migrationBlock
