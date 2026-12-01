@@ -49,10 +49,11 @@ The distribution system is modular: any contract implementing `IStrategy` (or `I
 `InstantLaunchStrategy` launches a fixed-supply token directly into a hookless, native-ETH-paired v4 pool in one call. There is no auction or graduation step, and nothing about the pool is caller-configurable — the launch shape is fixed at deployment:
 
 - Supply MUST be exactly 1,000,000,000 tokens with 18 decimals (`TOTAL_SUPPLY = 1e9 * 1e18`), and the token's reported `totalSupply()` must match.
-- The pool is `(native ETH, token)` with a 25 bps LP fee, tick spacing 60, and no hook. Initialization reverts if that pool key already exists.
-- The opening tick and the resulting position liquidity are immutables set at deployment.
+- The pool is `(native ETH, token)` with a 25 bps LP fee, tick spacing 25, and no hook. Initialization reverts if that pool key already exists.
+- The opening tick and the resulting position liquidity are immutables set at deployment. The opening tick MUST be a multiple of 25, above `MIN_LAUNCH_TICK` (-160,100), and at most `MAX_INITIAL_TICK` (251,325).
+- After pool initialization, the strategy calls `triggerFeeUpdate` on the PoolManager's protocol fee controller. The launch does not revert if no controller is set or if the call fails.
 
-The full supply is placed as a single-sided position spanning `[MIN_LAUNCH_TICK, initialTick]` — entirely on the token side of the opening price. `MIN_LAUNCH_TICK` is chosen so that overflowing v4's per-tick max liquidity would require more than the total supply. Rounding dust left after minting is burned to `0xdead`.
+The full supply is placed as a single-sided position spanning `[MIN_LAUNCH_TICK, initialTick]` — entirely on the token side of the opening price. To overflow v4's per-tick max liquidity at `MIN_LAUNCH_TICK` from either adjacent range, an attacker needs more than the total supply. `MAX_INITIAL_TICK` makes the same attack at the position's upper tick prohibitively expensive. Rounding dust left after minting is burned to `0xdead`.
 
 `configData` MUST be a non-empty abi-encoded `InstantLaunchConfig` naming a `feeBeneficiary` (not zero, not the launcher), even when creator fees are disabled. If a `BeneficiaryVault` is configured, the strategy registers the beneficiary before parting with the position; a vault of `address(0)` opts out of creator fees for all launches.
 
