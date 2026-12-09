@@ -188,6 +188,7 @@ The migration attempt can fail when, among other causes:
 - **Malicious hook:** a configured v4 hook can revert during pool initialization or liquidity modification, or make the committed pool unsafe for users. The `InitializerHook` check does not prove the hook's economic behavior is safe.
 - **Position definitions that resolve to nothing:** tiny budgets, extreme prices, or ranges that collapse after clamping and snapping can leave no mintable positions, which reverts with `NoPositionsCreated`.
 - **Pool or PositionManager state at migration time:** definitions that were valid at initialization can still fail during mint execution at the discovered price.
+- **Protocol fee controller:** after pool initialization, `migrate()` calls `triggerFeeUpdate` on the PoolManager's `protocolFeeController` with all remaining gas and copies the return data. A revert in the controller is ignored, but a controller that uses all its gas or returns a large payload reverts every `migrate()`. Only the PoolManager owner can set the controller, so this is a governance trust assumption. While such a controller is set, every launch whose migration window overlaps the outage can be recovered without a pool.
 
 When recovery succeeds, no v4 LP is created by the strategy; the raised currency and reserved LP tokens are returned to `recipient`.
 
