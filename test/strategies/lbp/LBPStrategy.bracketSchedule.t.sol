@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {ILBPStrategy} from "../../../src/interfaces/ILBPStrategy.sol";
 import {LBPStrategyTestBase} from "./base/LBPStrategyTestBase.sol";
 import {ILBPInitializer, LBPInitializationParams} from "../../../src/interfaces/ILBPInitializer.sol";
 import {MockERC20} from "test/mocks/MockERC20.sol";
@@ -77,7 +78,7 @@ contract LBPStrategy_BracketSchedule_Test is LBPStrategyTestBase {
         uint256 fundsBefore = recipient.balance;
         uint256 poolBefore = address(POOL_MANAGER).balance;
 
-        strategy.migrate(ILBPInitializer(address(initializer)));
+        if (!_migrateUnlessNoPositions(initializer)) return;
 
         uint256 currencyToPool = address(POOL_MANAGER).balance - poolBefore;
         uint256 currencyToFundsRecipient = recipient.balance - fundsBefore;
@@ -106,7 +107,7 @@ contract LBPStrategy_BracketSchedule_Test is LBPStrategyTestBase {
         uint256 fundsBefore = recipient.balance;
         uint256 poolBefore = address(POOL_MANAGER).balance;
 
-        strategy.migrate(ILBPInitializer(address(initializer)));
+        if (!_migrateUnlessNoPositions(initializer)) return;
 
         uint256 currencyToPool = address(POOL_MANAGER).balance - poolBefore;
         uint256 currencyToFundsRecipient = recipient.balance - fundsBefore;
@@ -148,5 +149,16 @@ contract LBPStrategy_BracketSchedule_Test is LBPStrategyTestBase {
         assertLe(currencyToPool, cap);
         assertEq(currencyToPool + currencyToFundsRecipient, currencyRaised);
         assertEq(address(strategy).balance, 0);
+    }
+
+    /// @notice Migrates, allowing a NoPositionsCreated failure.
+    /// @return migrated False when the attempt failed with NoPositionsCreated
+    function _migrateUnlessNoPositions(MockLBPInitializer initializer) internal returns (bool migrated) {
+        try strategy.migrate(ILBPInitializer(address(initializer))) {
+            return true;
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), ILBPStrategy.NoPositionsCreated.selector);
+            return false;
+        }
     }
 }

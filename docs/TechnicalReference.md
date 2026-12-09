@@ -73,7 +73,7 @@ Key `MigratorParameters` fields:
 
 - `migrationBlock` — earliest block `migrate()` can run; must be after the initializer's `endBlock`.
 - `reservedTokenAmountForLP` — token-side LP budget held by the strategy.
-- `recipient` — receives unused currency and tokens after migration, and the recovered funds if migration fails.
+- `recipient` — receives unused currency and tokens after migration, and the recovered funds if migration fails. It MUST be able to call `requestRecovery` and `recover` (see [Migration Failure and Recovery](#4-migration-failure-and-recovery)).
 - `positionRecipient` — default recipient of minted LP NFTs; individual `PositionDefinition`s may set an `overridePositionRecipient`.
 - `positionDefinitions` — abi-encoded `PositionDefinition[]` describing the weighted LP plan (see `PositionPlanner`).
 - `lpAllocationSchedule` — abi-encoded `LiquidityAllocationBracket[]` mapping currency raised to the share allocated to LP, bracket by bracket.
@@ -148,19 +148,32 @@ From `migrationBlock` onward, anyone can call `migrate(initializer)` to:
 
 Unsold auction tokens stay in the initializer and are claimed through the initializer's own `tokensRecipient` path.
 
-The actual pool initialization and liquidity creation run through an internal self-call (`tryMigrate`), so a failure can be caught and handled in the same transaction.
+If any step fails, `migrate()` reverts with the underlying error and leaves the reservation and all funds in place. The call can be retried.
 
 #### 4. Migration Failure and Recovery
 
-If the internal migration attempt reverts, `migrate()` catches the revert and treats the migration as terminal:
+Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy uses a fixed `RECOVERY_DELAY` of 1 day.
 
-- Sweeps any raised currency still held by the initializer to the strategy and forwards it to the configured `recipient`.
-- Transfers the held `reservedTokenAmountForLP` to `recipient`.
-- Emits `FundsRecovered` and `MigrationFailed`.
+The `recipient` MUST be able to call `requestRecovery` and `recover`. Registration only rejects the zero address. A recipient that cannot make these calls, for example a payment splitter, a vesting or escrow contract, a treasury without arbitrary execution, or the strategy itself, cannot start recovery. If that launch cannot migrate, the raised currency stays in the initializer and `reservedTokenAmountForLP` stays in the strategy permanently. No other path moves these funds.
 
-The pool-id reservation was already consumed at the top of `migrate()`, so the same initializer cannot be retried. Recovery only returns assets; it creates no v4 position — any desired liquidity must be created manually afterwards. Because each initializer's reservation is consumable exactly once, one initializer's recovery cannot reach another initializer's reserves for the same token.
+1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + RECOVERY_DELAY` and emits `RecoveryRequested` with the first 512 bytes of the revert data. Before that try it reverts, without arming the timer, if the PoolManager is unlocked (`PoolManagerAlreadyUnlocked`), if the PositionManager locker is set (`PositionManagerLocked`), or if another strategy call holds the reentrancy guard (`Reentrancy`). `migrate()` has no failure catch and does not move funds when it reverts.
+2. `recover(initializer)` is allowed once `block.timestamp >= recoveryTimestamp`. It consumes the reservation, sweeps any raised currency still held by the initializer, forwards that currency plus the held `reservedTokenAmountForLP` to `recipient`, and emits `FundsRecovered`. It does not retry migration or test whether `migrate()` would succeed.
 
-This prevents funds from being stuck behind a migration path that will never become valid.
+`migrate()` stays callable by anyone until either `migrate()` or `recover()` consumes the reservation. The first call to consume it wins. Recovery only returns assets; it creates no v4 position — any desired liquidity must be created manually afterwards. Because each initializer's reservation is consumable exactly once, one initializer's recovery cannot reach another initializer's reserves for the same token.
+
+This prevents funds from being stuck behind a migration path that will never become valid, while giving keepers a full `RECOVERY_DELAY` to complete an honest migration.
+
+**A started timer does not mean migration is impossible.** The recipient chooses the gas for the attempt inside `requestRecovery()`, and an attempt that runs out of gas starts the timer like any other failure. Since the Glamsterdam gas changes (EIP-8037/8038), this works at almost any gas limit below what the migration needs, because a reverted call hands its state gas back to the caller. On earlier rules it already works in a narrower range. The emitted `reason` can be empty, or a wrapped error that looks like a real failure. The strategy has no gas floor on purpose: any fixed number would encode current gas prices, and there is no owner to update one.
+
+**What protects bidders** is that `migrate()` stays callable by anyone until `recover()` consumes the reservation, even after `RECOVERY_DELAY`. A launch is unwound without a pool only if nobody migrates it in time. Operators should migrate each launch as soon as `migrationBlock` is reached, and watch `RecoveryRequested` for launches that haven't migrated.
+
+**Integrators and keepers:**
+
+- To migrate, call `migrate()`. It reverts on any failure, so estimating its gas is safe.
+- Don't use `requestRecovery()` to migrate. Both of its outcomes succeed, so a gas estimate can land on the one that starts the timer. Call it only after `migrate()` reverts in a simulation with a generous gas limit, and send it with at least that limit.
+- Tell outcomes apart by their logs (`Migrated` or `RecoveryRequested`), not by whether the call succeeded.
+- Before calling `recover()`, simulate `migrate()` with a generous limit, and migrate instead if it succeeds.
+- Re-estimate gas after the fork. A migration needing more than 2^24 gas in total only succeeds with a transaction gas limit above 2^24; the excess becomes the state-gas reservoir.
 
 **Note:** To optimize gas costs, minimal dust amounts may be foregone and locked in the PoolManager rather than swept at the end of migration.
 
@@ -168,16 +181,19 @@ This prevents funds from being stuck behind a migration path that will never bec
 
 The strategy is written to make migration difficult to grief, but it cannot guarantee that every configured launch can create v4 liquidity. Treat migration safety as part of launch validation, especially when a launcher presents auctions as curated or safe.
 
-`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. Failure recovery itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can).
+`migrate()` can revert before attempting migration if the initializer is not registered, the reservation was already consumed, or the current block is before `migrationBlock`. `recover()` itself can revert if the token transfer to the configured `recipient` reverts (native currency is force-sent, so an ETH-rejecting recipient cannot block recovery — an ERC20 that blocks the recipient can). Force-send first tries the recipient's `receive()` with a fixed stipend; if that writes a new storage slot under Glamsterdam prices, the stipend can be too small and the ETH is delivered via `SELFDESTRUCT` instead, so `receive()` never runs. `recover()` also reverts while the initializer's `sweepCurrency()` reverts, for example when the protocol fee recipient rejects the currency. Governance repairs this case with a recipient that accepts the currency.
 
-The internal migration attempt can fail (triggering recovery) when, among other causes:
+The migration attempt can fail when, among other causes:
 
 - **Malicious or non-standard token:** the launched token reverts, misbehaves on transfer, or blocks transfers to the PositionManager. Fee-on-transfer and rebasing tokens are unsupported and break accounting assumptions.
 - **Malicious hook:** a configured v4 hook can revert during pool initialization or liquidity modification, or make the committed pool unsafe for users. The `InitializerHook` check does not prove the hook's economic behavior is safe.
 - **Position definitions that resolve to nothing:** tiny budgets, extreme prices, or ranges that collapse after clamping and snapping can leave no mintable positions, which reverts with `NoPositionsCreated`.
 - **Pool or PositionManager state at migration time:** definitions that were valid at initialization can still fail during mint execution at the discovered price.
+- **Protocol fee controller:** after pool initialization, `migrate()` calls `triggerFeeUpdate` on the PoolManager's `protocolFeeController` with all remaining gas and copies the return data. A revert in the controller is ignored, but a controller that uses all its gas or returns a large payload reverts every `migrate()`. Only the PoolManager owner can set the controller, so this is a governance trust assumption. While such a controller is set, every launch whose migration window overlaps the outage can be recovered without a pool.
 
 When recovery succeeds, no v4 LP is created by the strategy; the raised currency and reserved LP tokens are returned to `recipient`.
+
+**The launch creator controls migration liveness.** The creator chooses the token, the hook, and the `recipient`. A token or hook that always reverts blocks every `migrate()` call, so keepers cannot migrate during `RECOVERY_DELAY`. The recipient then recovers the LP share of the raise and the reserved LP tokens, and bidders get no pool. The strategy does not prevent this: the hook check proves only the `BEFORE_INITIALIZE` gate, and a custom hook can revert in any callback, `beforeInitialize` included. Before a launch is shown to bidders as safe, vet its token and hook.
 
 ### LBP Hook Requirement
 
@@ -307,6 +323,8 @@ Recommendations:
 ## Important Safety Notes
 
 ⚠️ **Rebasing tokens and fee-on-transfer tokens are NOT compatible with LiquidityLauncher.** The system is designed for standard ERC20 tokens and will not function correctly with tokens that have dynamic balances or transfer fees.
+
+⚠️ **Do not pair a native currency with its own ERC20 view.** On some chains the native currency also has an ERC20 interface over the same balance, for example native USDC on Arc. If an LBP launches that ERC20 view as the token against the native currency, migration miscounts the leftovers and strands raised funds in the strategy.
 
 ⚠️ **Always batch token acquisition and distribution inside a single `multicall`.** The launcher uses a pull-based hand-off: tokens must already be in the launcher when `distributeToken` is called. If tokens sit in the launcher between transactions — for example, because you `createToken(recipient=launcher)` or `depositToken` in one tx and `distributeToken` in another — **any caller can call `distributeToken` on them with an arbitrary strategy and arbitrary parameters and steal them.** The supported flows are:
 

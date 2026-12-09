@@ -34,17 +34,21 @@ interface ILBPStrategy is IStrategy {
     /// @param amount The amount of tokens swept
     event TokensSwept(address indexed recipient, uint256 amount);
 
-    /// @notice Emitted when an initializer's held reservedTokenAmountForLP is recovered to its recipient. Recovery
-    /// happens inline in the failure branch of `migrate()`, so the funds are returned in the same call that fails.
-    /// @param initializer The initializer whose reserves were recovered
-    /// @param recipient The recipient that received the recovered tokens
-    /// @param amount The amount of reservedTokenAmountForLP transferred out of the strategy
-    event FundsRecovered(ILBPInitializer indexed initializer, address indexed recipient, uint256 amount);
+    /// @notice Emitted when raised currency and reserved LP tokens are returned to the recipient
+    /// @param initializer The initializer whose funds were recovered
+    /// @param recipient The recipient that received the funds
+    /// @param currencyAmount The currency swept from the initializer and transferred out
+    /// @param tokenAmount The reservedTokenAmountForLP transferred out
+    event FundsRecovered(
+        ILBPInitializer indexed initializer, address indexed recipient, uint256 currencyAmount, uint256 tokenAmount
+    );
 
-    /// @notice Emitted when a migration fails
-    /// @param initializer The initializer that failed to migrate
-    /// @param reason The reason the migration failed
-    event MigrationFailed(ILBPInitializer indexed initializer, bytes reason);
+    /// @notice Emitted when the recipient starts the recovery timer after a failed migrate attempt
+    /// @param initializer The initializer for which recovery was requested
+    /// @param recoveryTimestamp When `recover()` becomes callable
+    /// @param reason The failed attempt's revert data, truncated to 512 bytes. Informational only: a starved
+    ///        attempt can leave empty data or a wrapped error such as v4's `WrappedError`
+    event RecoveryRequested(ILBPInitializer indexed initializer, uint256 recoveryTimestamp, bytes reason);
 
     /// @notice Error thrown when the initializer was already created
     /// @param initializer The initializer that has already been registered
@@ -127,19 +131,58 @@ interface ILBPStrategy is IStrategy {
     /// @param initializer The initializer being acted on
     error InitializerNotRegistered(ILBPInitializer initializer);
 
-    /// @notice Error thrown when the function is called by an address other than the strategy
-    error OnlySelfCall();
-
     /// @notice Error thrown when no positions are created during migration
     error NoPositionsCreated();
 
     /// @notice Error thrown when migrate() is called while the PoolManager is already unlocked
     error PoolManagerAlreadyUnlocked();
 
+    /// @notice Error thrown when migrate() or requestRecovery() is called while the PositionManager locker is set
+    error PositionManagerLocked();
+
+    /// @notice Error thrown when recover() is called before the recovery timestamp
+    /// @dev Also used when recovery was never requested (`recoveryTimestamp == 0`)
+    /// @param recoveryTimestamp When recovery becomes available, or 0 if never requested
+    /// @param currentTimestamp The current block timestamp
+    error RecoveryNotYetAllowed(uint256 recoveryTimestamp, uint256 currentTimestamp);
+
+    /// @notice Error thrown when a non-recipient calls requestRecovery() or recover()
+    /// @param caller The caller
+    /// @param recipient The configured recipient
+    error OnlyRecipient(address caller, address recipient);
+
+    /// @notice Error thrown when recovery was already requested
+    /// @param initializer The initializer
+    /// @param recoveryTimestamp When recovery becomes available
+    error RecoveryAlreadyRequested(ILBPInitializer initializer, uint256 recoveryTimestamp);
+
     /// @notice Migrates the raised funds and tokens to a v4 pool
-    /// @dev Requires the initializer to be registered and have sufficient token reserves for migration
+    /// @dev Callable by anyone after `migrationBlock` until `migrate()` or `recover()` consumes the reservation.
+    ///      Reverts on any failure, so a call with too little gas changes nothing and can be retried.
     /// @param initializer The initializer contract to seed the migration
     function migrate(ILBPInitializer initializer) external;
+
+    /// @notice Tries `migrate()` and, if that attempt reverts, starts the recovery timer. Recipient only
+    /// @dev The caller picks the gas, and a starved attempt also starts the timer, so a started timer does not mean
+    ///      migration is impossible. It opens a `RECOVERY_DELAY` window in which anyone can still call `migrate()`.
+    ///      Both outcomes succeed; to migrate, call `migrate()` instead. Reverts without arming the timer when the
+    ///      PoolManager is unlocked, the PositionManager locker is set, or another strategy call is in progress.
+    /// @dev The recipient MUST be able to call this function and `recover()`. If it cannot, a launch that cannot
+    ///      migrate keeps the raised currency and reserved LP tokens locked permanently.
+    /// @param initializer The initializer to request recovery for
+    function requestRecovery(ILBPInitializer initializer) external;
+
+    /// @notice Returns the raised currency and reserved LP tokens to the recipient. Recipient only
+    /// @dev Requires a recovery request whose timestamp has passed. Does not retry migration. Consumes the reservation
+    /// @param initializer The initializer to recover
+    function recover(ILBPInitializer initializer) external;
+
+    /// @notice Fixed delay (1 day) between a recovery request and the earliest `recover()` call
+    function RECOVERY_DELAY() external view returns (uint256);
+
+    /// @notice Earliest timestamp at which `recover()` is callable for this initializer; zero if not requested
+    /// @param initializer The initializer to look up
+    function recoveryTimestamps(ILBPInitializer initializer) external view returns (uint256);
 
     /// @notice Returns the stored migration parameters for an initializer
     /// @param initializer The initializer to look up
