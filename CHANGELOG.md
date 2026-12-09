@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 - `LBPStrategy.migrate` no longer recovers funds inline. It reverts on failure, and the recipient recovers through `requestRecovery`, a `RECOVERY_DELAY` (1 day) wait, and `recover`. Anyone can still call `migrate` until `recover` consumes the reservation
+- `MigratorParameters.recipient` must now be able to call `requestRecovery` and `recover`. The struct and its ABI are unchanged, so a v3.3.0 configuration whose recipient only receives funds (for example a splitter, vesting, or escrow contract) cannot recover a launch that fails to migrate
 - Removed from the `LBPStrategy` ABI: `tryMigrate`, the `MigrationFailed` event, and the `OnlySelfCall` error
 - `FundsRecovered` is now `FundsRecovered(ILBPInitializer indexed initializer, address indexed recipient, uint256 currencyAmount, uint256 tokenAmount)`. `amount` is renamed `tokenAmount` and `currencyAmount` is added, so the topic hash changes and v3.3.0 ABIs do not decode the new logs
 - `Migrated` and `FundsRecovered` are the only terminal outcomes of a launch. `RecoveryRequested` only marks the start of the recovery window and does not replace `MigrationFailed`

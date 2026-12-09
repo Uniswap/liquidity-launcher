@@ -167,6 +167,8 @@ interface ILBPStrategy is IStrategy {
     ///      migration is impossible. It opens a `RECOVERY_DELAY` window in which anyone can still call `migrate()`.
     ///      Both outcomes succeed; to migrate, call `migrate()` instead. Reverts without arming the timer when the
     ///      PoolManager is unlocked, the PositionManager locker is set, or another strategy call is in progress.
+    /// @dev The recipient MUST be able to call this function and `recover()`. If it cannot, a launch that cannot
+    ///      migrate keeps the raised currency and reserved LP tokens locked permanently.
     /// @param initializer The initializer to request recovery for
     function requestRecovery(ILBPInitializer initializer) external;
 

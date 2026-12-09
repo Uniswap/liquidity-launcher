@@ -72,7 +72,7 @@ Key `MigratorParameters` fields:
 
 - `migrationBlock` — earliest block `migrate()` can run; must be after the initializer's `endBlock`.
 - `reservedTokenAmountForLP` — token-side LP budget held by the strategy.
-- `recipient` — receives unused currency and tokens after migration, and the recovered funds if migration fails.
+- `recipient` — receives unused currency and tokens after migration, and the recovered funds if migration fails. It MUST be able to call `requestRecovery` and `recover` (see [Migration Failure and Recovery](#4-migration-failure-and-recovery)).
 - `positionRecipient` — default recipient of minted LP NFTs; individual `PositionDefinition`s may set an `overridePositionRecipient`.
 - `positionDefinitions` — abi-encoded `PositionDefinition[]` describing the weighted LP plan (see `PositionPlanner`).
 - `lpAllocationSchedule` — abi-encoded `LiquidityAllocationBracket[]` mapping currency raised to the share allocated to LP, bracket by bracket.
@@ -152,6 +152,8 @@ If any step fails, `migrate()` reverts with the underlying error and leaves the 
 #### 4. Migration Failure and Recovery
 
 Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy uses a fixed `RECOVERY_DELAY` of 1 day.
+
+The `recipient` MUST be able to call `requestRecovery` and `recover`. Registration only rejects the zero address. A recipient that cannot make these calls, for example a payment splitter, a vesting or escrow contract, a treasury without arbitrary execution, or the strategy itself, cannot start recovery. If that launch cannot migrate, the raised currency stays in the initializer and `reservedTokenAmountForLP` stays in the strategy permanently. No other path moves these funds.
 
 1. `requestRecovery(initializer)` is allowed after `migrationBlock` while the reservation is still held. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy stores `recoveryTimestamp = block.timestamp + RECOVERY_DELAY` and emits `RecoveryRequested` with the first 512 bytes of the revert data. Before that try it reverts, without arming the timer, if the PoolManager is unlocked (`PoolManagerAlreadyUnlocked`), if the PositionManager locker is set (`PositionManagerLocked`), or if another strategy call holds the reentrancy guard (`Reentrancy`). `migrate()` has no failure catch and does not move funds when it reverts.
 2. `recover(initializer)` is allowed once `block.timestamp >= recoveryTimestamp`. It consumes the reservation, sweeps any raised currency still held by the initializer, forwards that currency plus the held `reservedTokenAmountForLP` to `recipient`, and emits `FundsRecovered`. It does not retry migration or test whether `migrate()` would succeed.
