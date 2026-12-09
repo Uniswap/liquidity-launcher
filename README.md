@@ -90,6 +90,9 @@ Canonical contract addresses by chain and version. Cross-references link to rela
 
 > Prior deployment addresses are retained for reference, marked deprecated, in the [Deployment Guide](./docs/DeploymentGuide.md#legacy-deployments-deprecated).
 
+> [!IMPORTANT]
+> Always use the latest version of `LBPStrategy`. For older versions, see the [Deployment Guide](./docs/DeploymentGuide.md#migrating-from-lbpstrategy-v330).
+
 ### Core
 
 #### Liquidity Launcher
@@ -102,7 +105,7 @@ Deployed to the same address on all networks that use the canonical Permit2 depl
 
 #### LBPStrategy
 
-Deployed to a different address on each chain. Must be deployed to a valid v4 hook address. Compatible with any Liquidity Launcher of the same major version.
+Deployed to a different address on each chain. Must be deployed to a valid v4 hook address. Compatible with the Liquidity Launcher v3.2.0 deployment above.
 
 | Version | Chain | Address | Commit Hash |
 | --- | --- | --- | --- |
@@ -194,7 +197,7 @@ Deployed to a different based on parameters. Claims and distributes tokens over 
 
 #### InitializerHook
 
-Restricts pool initialization to a deployed LBPStrategy instance.
+Restricts pool initialization to the `LBPStrategy` set in `authorized`. Deploy a new hook for each new `LBPStrategy` version.
 
 | Version | Chain | Address | LBPStrategy | Salt | Commit Hash |
 | --- | --- | --- | --- | --- | --- |

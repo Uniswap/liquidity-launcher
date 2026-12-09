@@ -7,6 +7,7 @@
 - [Token distribution](#token-distribution)
 - [Example](#example)
 - [Contract verification](#contract-verification)
+- [Migrating from LBPStrategy v3.3.0](#migrating-from-lbpstrategy-v330)
 - [Legacy deployments (deprecated)](#legacy-deployments-deprecated)
 
 ## Deployment Process
@@ -174,6 +175,24 @@ Because multiple contracts may be created as part of the initial call to `Liquid
 
 ## Deployments
 The canonical deployments for each contract are in the [Deployment Addresses](../README.md#deployment-addresses) section of the README.
+
+## Migrating from LBPStrategy v3.3.0
+
+`LBPStrategy` v3.3.0 is deprecated. Use v4.0.0 for all new LBP launches. The v4.0.0 addresses are in the [README](../README.md#lbpstrategy), and the full list of changes is in the [v4.0.0 changelog](../CHANGELOG.md#400).
+
+Do these steps before you register a new launch:
+
+1. Change the strategy address to the v4.0.0 address for the chain. The address is different on each chain, and it is different from the v3.3.0 address.
+2. Set `MigratorParameters.recipient` to an address that can call `requestRecovery` and `recover`. The struct encoding does not change, but a recipient that only receives funds cannot recover a launch that fails to migrate. See [LBPStrategy fund recovery](#lbpstrategy-fund-recovery).
+3. If the launch uses a custom hook, deploy a new hook with `authorized` set to the v4.0.0 strategy. An `InitializerHook` accepts only the strategy that it was deployed with.
+4. Update the `LBPStrategy` ABI:
+    - Remove `tryMigrate`, `MigrationFailed`, and `OnlySelfCall`.
+    - Use the new `FundsRecovered(ILBPInitializer indexed initializer, address indexed recipient, uint256 currencyAmount, uint256 tokenAmount)` signature. Its topic hash is different from v3.3.0.
+    - Add `requestRecovery`, `recover`, `RECOVERY_DELAY`, `recoveryTimestamps`, `RecoveryRequested`, and the errors `RecoveryNotYetAllowed`, `OnlyRecipient`, `RecoveryAlreadyRequested`, and `PositionManagerLocked`.
+5. Update indexers and frontends. A v4.0.0 launch ends with `Migrated` or `FundsRecovered`. `RecoveryRequested` only starts the recovery window. Do not wait for `MigrationFailed`.
+6. Update recovery tooling. On v4.0.0, `migrate` does not recover funds. The recipient calls `requestRecovery`, waits `RECOVERY_DELAY` (1 day), and then calls `recover`.
+
+Launches that are already registered on v3.3.0 stay on v3.3.0 and complete with v3.3.0 behavior. Keep the v3.3.0 ABI to read their events. Do not register new launches on v3.3.0.
 
 ## Legacy deployments (deprecated)
 

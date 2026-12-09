@@ -65,6 +65,8 @@ Fee-on-transfer and rebasing tokens are not supported: the strategy requires the
 
 #### LBPStrategy
 
+> This section describes `LBPStrategy` v4.0.0. v3.3.0 is deprecated. Use v4.0.0 for all new launches. See [Migrating from LBPStrategy v3.3.0](./DeploymentGuide.md#migrating-from-lbpstrategy-v330).
+
 `LBPStrategy` runs an auction-based launch: it deploys an auction contract (the *initializer*) through an external `IDistributorFactory` fixed at construction, and later migrates the raised funds plus reserved tokens into a v4 pool at the auction's clearing price.
 
 `initializeDistribution` decodes `configData` as `(MigratorParameters, bytes initializerParams)`, validates the parameters, deploys the initializer, and splits the pulled supply: `totalSupply - reservedTokenAmountForLP` goes to the initializer for the auction, `reservedTokenAmountForLP` stays in the strategy until migration. The target pool id is reserved at registration so no other initializer can claim the same pool key.
@@ -294,7 +296,7 @@ flowchart TD
 
 The deployed contracts do not change. Their gas use on Ethereum mainnet changes after the Glamsterdam activation (EIP-7773). Other chains keep their current gas rules until they adopt the same changes. The numbers below use the EIP values at the time of writing.
 
-`LBPStrategy._transferCurrency` and `FeeSplitter._transfer` send native ETH with Solady `SafeTransferLib.forceSafeTransferETH`. It calls the recipient with a gas limit of 100,000 (`GAS_STIPEND_NO_GRIEF`). If that call fails, it deploys a contract that self-destructs and sends the ETH to the recipient without calling it. The `LBPStrategy` v3.3.0 deployments and the `FeeSplitter` source use this path (Solady commit `33b4b98`).
+`LBPStrategy._transferCurrency` and `FeeSplitter._transfer` send native ETH with Solady `SafeTransferLib.forceSafeTransferETH`. It calls the recipient with a gas limit of 100,000 (`GAS_STIPEND_NO_GRIEF`). If that call fails, it deploys a contract that self-destructs and sends the ETH to the recipient without calling it. The `LBPStrategy` v4.0.0 deployments and the `FeeSplitter` source use this path (Solady commit `33b4b98`).
 
 After the activation, a new storage slot costs 97,920 state gas (EIP-8037). State gas comes first from a reservoir. In a transaction with a gas limit of 2^24 (16,777,216) or less, the reservoir starts empty and only receives state gas back when the transaction clears a slot that an earlier frame created. Without reservoir, a call with a fixed gas limit pays this state gas out of its own gas limit. A write to a new storage slot then costs about 110,000 gas, which is more than the 100,000 stipend. In a transaction with a gas limit above 2^24, the part above 2^24 is a state gas reservoir, and the call can take its state gas from it.
 
@@ -310,7 +312,7 @@ Measured with the same Solady code on reth and Geth (Sepolia, `eth_simulateV1`) 
 Results:
 
 - Without reservoir, a contract recipient whose `receive` writes a new storage slot gets the ETH by force send, without running `receive`. Its ETH balance increases, but its own accounting does not. The ETH balance alone does not show which path ran.
-- When the force send runs, it deploys a new contract. In the measured case the transaction used 330,910 gas. If the remaining gas does not cover it, the force send reverts. In the final sweep of `tryMigrate`, this revert fails the migration attempt and `migrate` runs the recovery path. In the recovery path and in `collectFees`, it reverts the transaction.
+- When the force send runs, it deploys a new contract. In the measured case the transaction used 330,910 gas. If the remaining gas does not cover it, the force send reverts. In `migrate`, `recover`, and `collectFees`, this revert reverts the transaction.
 - ETH sent to a new account costs 183,600 state gas for the new account. This is paid by the sender frame, not by the stipend.
 - `FeeSplitter` calls `onAmountsReceived` with all remaining gas when a split sets `useCallback`. That callback also costs more after the activation, and a revert in it reverts the whole `collectFees` call.
 
