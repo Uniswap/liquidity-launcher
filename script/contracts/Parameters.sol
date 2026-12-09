@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {IDistributorFactory} from "../../src/interfaces/IDistributorFactory.sol";
 
 struct DeployParameters {
     IPositionManager positionManager;
@@ -17,6 +18,9 @@ contract Parameters {
     address public constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     address public constant DEFAULT_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     uint160 public constant DEFAULT_HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG;
+    // LBPStrategy initializer factory. Same address and bytecode on every chain in this file (verified with cast codesize).
+    IDistributorFactory public constant INITIALIZER_FACTORY =
+        IDistributorFactory(0x000000001F26a0044BaA66024e7b6599c61963F8);
     // Default preferred burn address per chain
     address public constant DEFAULT_BURN_ADDRESS = address(0xdead);
     // Mainnet addresses: https://docs.uniswap.org/contracts/v4/deployments#ethereum-1
@@ -99,67 +103,67 @@ contract Parameters {
         parameters[MAINNET_CHAIN_ID] = DeployParameters({
             positionManager: MAINNET_POSITION_MANAGER,
             poolManager: MAINNET_POOL_MANAGER,
-            salt: 0x000000000000000000000000000000000000000000000000000000000001c6e4,
+            salt: 0x860ef77141271e132ad916fbd07f9fd2002a1814cef0d01f76e267a21eb67283,
             initializerHookSalt: 0x00000000000000000000000000000000000000000000000000000000000010a4
         });
         parameters[BASE_CHAIN_ID] = DeployParameters({
             positionManager: BASE_POSITION_MANAGER,
             poolManager: BASE_POOL_MANAGER,
-            salt: 0x0000000000000000000000000000000000000000000000000000000000005a2f,
+            salt: 0x2bfa94b3e1e9818054d23a6450028b930c2603101f1a24221369eeaa22ae4bd7,
             initializerHookSalt: 0x00000000000000000000000000000000000000000000000000000000000088ce
         });
         parameters[UNICHAIN_CHAIN_ID] = DeployParameters({
             positionManager: UNICHAIN_POSITION_MANAGER,
             poolManager: UNICHAIN_POOL_MANAGER,
-            salt: 0x0000000000000000000000000000000000000000000000000000000000002ec6,
+            salt: 0x75b0b8fab1c0fc8876ab878a395f7ab918894f1ffc5992af7df91163d568c539,
             initializerHookSalt: 0x0000000000000000000000000000000000000000000000000000000000001046
         });
         parameters[ARBITRUM_CHAIN_ID] = DeployParameters({
             positionManager: ARBITRUM_POSITION_MANAGER,
             poolManager: ARBITRUM_POOL_MANAGER,
-            salt: 0x00000000000000000000000000000000000000000000000000000000000062bf,
+            salt: 0xd8d725c90e07127dbef4935a492c7837dadfe49e0ba69c88d232c290569779e9,
             initializerHookSalt: 0x000000000000000000000000000000000000000000000000000000000000515e
         });
         parameters[AVALANCHE_CHAIN_ID] = DeployParameters({
             positionManager: AVALANCHE_POSITION_MANAGER,
             poolManager: AVALANCHE_POOL_MANAGER,
-            salt: 0x00000000000000000000000000000000000000000000000000000000000067c5,
+            salt: 0x517c8642392941dc5024a4a8f4a98766828c96a301debf482c5b01c92f0cbb5d,
             initializerHookSalt: 0x0000000000000000000000000000000000000000000000000000000000000d67
         });
         parameters[XLAYER_CHAIN_ID] = DeployParameters({
             positionManager: XLAYER_POSITION_MANAGER,
             poolManager: XLAYER_POOL_MANAGER,
-            salt: 0x0000000000000000000000000000000000000000000000000000000000003859,
+            salt: 0xeb534c0ced3ebc759cc64ea5b085fb17907c8ee45eeb36fad7aeca4aa5215fa3,
             initializerHookSalt: 0x000000000000000000000000000000000000000000000000000000000000df03
         });
         parameters[ROBINHOOD_CHAIN_ID] = DeployParameters({
             positionManager: ROBINHOOD_POSITION_MANAGER,
             poolManager: ROBINHOOD_POOL_MANAGER,
-            salt: 0x000000000000000000000000000000000000000000000000000000000000a19b,
+            salt: 0x327df08a5594e23d1b066f6278b823c107d0d0fe0612f387dd185ae7dfedc645,
             initializerHookSalt: 0x000000000000000000000000000000000000000000000000000000000000247f
         });
         parameters[INK_CHAIN_ID] = DeployParameters({
             positionManager: INK_POSITION_MANAGER,
             poolManager: INK_POOL_MANAGER,
-            salt: 0x0000000000000000000000000000000000000000000000000000000000000e6a,
+            salt: 0xd67643838592fbbb2ea395543ae0249b789622e4fc8e9bfc5d3603f36bfe2da9,
             initializerHookSalt: 0x000000000000000000000000000000000000000000000000000000000000ae2a
         });
         parameters[ARC_CHAIN_ID] = DeployParameters({
             positionManager: ARC_POSITION_MANAGER,
             poolManager: ARC_POOL_MANAGER,
-            salt: 0x0000000000000000000000000000000000000000000000000000000000001975,
+            salt: 0x298d938d1d2f3e641cf1eac6d257f4bbd125e7dd7383d1e8734ff69e142b4247,
             initializerHookSalt: 0x000000000000000000000000000000000000000000000000000000000000403b
         });
         parameters[SEPOLIA_CHAIN_ID] = DeployParameters({
             positionManager: SEPOLIA_POSITION_MANAGER,
             poolManager: SEPOLIA_POOL_MANAGER,
-            salt: 0x0000000000000000000000000000000000000000000000000000000000001007,
+            salt: 0x1c65c6a4bc68337f9fd32ece159c84d16b8a559ac484f9ab0f21ca80497d9878,
             initializerHookSalt: 0x0000000000000000000000000000000000000000000000000000000000000edf
         });
         parameters[BASE_SEPOLIA_CHAIN_ID] = DeployParameters({
             positionManager: BASE_SEPOLIA_POSITION_MANAGER,
             poolManager: BASE_SEPOLIA_POOL_MANAGER,
-            salt: 0x0000000000000000000000000000000000000000000000000000000000006c14,
+            salt: 0x46738d2db73e9104ff369b9113cba2dd5debeb47bd49c308461611912f947c40,
             initializerHookSalt: 0x0000000000000000000000000000000000000000000000000000000000011e77
         });
 
