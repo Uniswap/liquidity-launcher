@@ -6,15 +6,19 @@ import {ILBPStrategy} from "../../src/interfaces/ILBPStrategy.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {MockLBPInitializer} from "./MockLBPInitializer.sol";
 
-/// @notice Adversarial initializer that reenters `strategy.migrate(self)` from inside `sweepCurrency`.
-/// migrate() is `nonReentrant` (transient reentrancy guard), so the inner reentrant call must revert
-/// with ReentrancyGuardTransient.Reentrancy before reaching any reservation/state checks.
+/// @notice Adversarial initializer that reenters the strategy from inside `sweepCurrency`.
+/// By default it reenters `strategy.migrate(self)`. With `setReenterViaRecover(true)` it reenters
+/// `strategy.recover(self)` instead. With `setReenterViaRequestRecovery(target)` it reenters
+/// `strategy.requestRecovery(target)`. Each inner call must revert with ReentrancyGuardTransient.Reentrancy before
+/// it reaches any reservation/state checks.
 contract MockReentrantInitializer is MockLBPInitializer {
     using CurrencyLibrary for Currency;
 
     ILBPStrategy public immutable strategy;
 
     bool public reentered;
+    bool public reenterViaRecover;
+    ILBPInitializer public requestRecoveryTarget;
     bytes public capturedRevertData;
 
     constructor(
@@ -30,15 +34,37 @@ contract MockReentrantInitializer is MockLBPInitializer {
         strategy = _strategy;
     }
 
+    function setReenterViaRecover(bool _viaRecover) external {
+        reenterViaRecover = _viaRecover;
+    }
+
+    function setReenterViaRequestRecovery(ILBPInitializer _target) external {
+        requestRecoveryTarget = _target;
+    }
+
     function sweepCurrency() external override {
         sweepCurrencyCalled = true;
         if (!reentered) {
             reentered = true;
-            // Attempt reentrant migrate on self and capture the revert reason.
-            try strategy.migrate(ILBPInitializer(address(this))) {
-                capturedRevertData = hex"";
-            } catch (bytes memory reason) {
-                capturedRevertData = reason;
+            // Attempt a reentrant call on self and capture the revert reason.
+            if (address(requestRecoveryTarget) != address(0)) {
+                try strategy.requestRecovery(requestRecoveryTarget) {
+                    capturedRevertData = hex"";
+                } catch (bytes memory reason) {
+                    capturedRevertData = reason;
+                }
+            } else if (reenterViaRecover) {
+                try strategy.recover(ILBPInitializer(address(this))) {
+                    capturedRevertData = hex"";
+                } catch (bytes memory reason) {
+                    capturedRevertData = reason;
+                }
+            } else {
+                try strategy.migrate(ILBPInitializer(address(this))) {
+                    capturedRevertData = hex"";
+                } catch (bytes memory reason) {
+                    capturedRevertData = reason;
+                }
             }
         }
         // Honest sweep so the outer migrate's CurrencyRaisedMismatch check passes.

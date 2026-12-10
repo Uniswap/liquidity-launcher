@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0]
+
+### Breaking changes
+- `LBPStrategy.migrate` no longer recovers funds inline. It reverts on failure, and the recipient recovers through `requestRecovery`, a `RECOVERY_DELAY` (1 day) wait, and `recover`. Anyone can still call `migrate` until `recover` consumes the reservation
+- `MigratorParameters.recipient` must now be able to call `requestRecovery` and `recover`. The struct and its ABI are unchanged, so a v3.3.0 configuration whose recipient only receives funds (for example a splitter, vesting, or escrow contract) cannot recover a launch that fails to migrate
+- Removed from the `LBPStrategy` ABI: `tryMigrate`, the `MigrationFailed` event, and the `OnlySelfCall` error
+- `FundsRecovered` is now `FundsRecovered(ILBPInitializer indexed initializer, address indexed recipient, uint256 currencyAmount, uint256 tokenAmount)`. `amount` is renamed `tokenAmount` and `currencyAmount` is added, so the topic hash changes and v3.3.0 ABIs do not decode the new logs
+- `Migrated` and `FundsRecovered` are the only terminal outcomes of a launch. `RecoveryRequested` only marks the start of the recovery window and does not replace `MigrationFailed`. Indexers that read `MigrationFailed` must read `RecoveryRequested` and `FundsRecovered` instead
+- New `LBPStrategy` addresses on the chains in the README. Launches registered on a v3.3.0 strategy keep the v3.3.0 behavior. New launches must use the v4.0.0 address [0f5444c](https://github.com/Uniswap/token-launcher/commit/0f5444c73ff82a08a5b1439ba8094a42e40ed90e)
+
+### Added
+- `LBPStrategy.requestRecovery`, `recover`, `RECOVERY_DELAY`, and `recoveryTimestamps`, the `RecoveryRequested` event, and the `RecoveryNotYetAllowed`, `OnlyRecipient`, `RecoveryAlreadyRequested`, and `PositionManagerLocked` errors
+- `migrate` and `requestRecovery` revert with `PositionManagerLocked` while the PositionManager is locked [950dc0d](https://github.com/Uniswap/token-launcher/commit/950dc0d656402a3a189b902574c20f9c4c3cbb2c)
+- `requestRecovery` is `nonReadReentrant` [d0f7129](https://github.com/Uniswap/token-launcher/commit/d0f712938a91e7d093f7072bde8202fb4dc99597)
+- `DeployLBPStrategyScript.run()` deploys with the default initializer factory `0x000000001F26a0044BaA66024e7b6599c61963F8` [0f5444c](https://github.com/Uniswap/token-launcher/commit/0f5444c73ff82a08a5b1439ba8094a42e40ed90e)
+- OpenZeppelin v3.0.0 audit report [#255](https://github.com/Uniswap/token-launcher/pull/255)
+- Native ETH transfers after Glamsterdam in `docs/TechnicalReference.md` [#256](https://github.com/Uniswap/token-launcher/pull/256)
+
+### Changed
+- `RecoveryRequested` copies at most 512 bytes of the failed `migrate` revert data [8704b4b](https://github.com/Uniswap/token-launcher/commit/8704b4b8e15b1e6bfe08a3b456b664279801633b)
+- `DeployLBPStrategyScript` calls the CREATE2 deployer directly. Forge does not route `new{salt: ...}` through it on OP Stack chains [0f5444c](https://github.com/Uniswap/token-launcher/commit/0f5444c73ff82a08a5b1439ba8094a42e40ed90e)
+- New LBPStrategy salts for all chains in `Parameters.sol` [0f5444c](https://github.com/Uniswap/token-launcher/commit/0f5444c73ff82a08a5b1439ba8094a42e40ed90e)
+
 ## [3.3.0]
 
 ### Added

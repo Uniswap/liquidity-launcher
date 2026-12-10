@@ -7,6 +7,7 @@
 - [Token distribution](#token-distribution)
 - [Example](#example)
 - [Contract verification](#contract-verification)
+- [Migrating from LBPStrategy v3.3.0](#migrating-from-lbpstrategy-v330)
 - [Legacy deployments (deprecated)](#legacy-deployments-deprecated)
 
 ## Deployment Process
@@ -92,12 +93,18 @@ This fallback is intentional and an accepted operating mode. Hookless pools are 
 
 ### LBPStrategy fund recovery
 
-`migrate()` attempts pool initialization and liquidity creation through an internal self-call. There is no separate recovery step to configure. Launch creators, recipients, and integrators should understand the recovery path:
+`migrate()` reverts when pool initialization or liquidity creation fails. It never returns funds. Recovery is a separate two-step path that only the configured `recipient` can drive. The strategy uses a fixed `RECOVERY_DELAY` of 1 day. Launch creators, recipients, and integrators should understand the recovery path:
 
-- **If the internal migration attempt fails, `migrate()` enters recovery** in the same call's failure branch and emits `MigrationFailed`.
-- **Recovery returns funds to the configured `recipient`**: it sweeps any raised currency from the initializer and transfers that currency plus the reserved LP tokens (`reservedTokenAmountForLP`) to `recipient`, then emits `FundsRecovered`.
-- **The initializer's pool-id reservation is consumed** at the top of `migrate()`, before the attempt, so the same initializer **cannot be retried** through `LBPStrategy.migrate()` afterward — on success or failure.
+- **The recipient must make the recovery calls.** Use an EOA, a multisig, or a contract that can call `requestRecovery` and `recover`. Do not use a payment splitter, a vesting or escrow contract, a treasury without arbitrary execution, or the strategy itself. Registration does not check this. If such a launch cannot migrate, its raised currency and reserved LP tokens stay locked permanently.
+- **Step 1, `requestRecovery(initializer)`**: allowed after `migrationBlock`, recipient only. It first tries `migrate()`. If that attempt succeeds, the launch is migrated and no timer starts. If it reverts, the strategy records `recoveryTimestamp = block.timestamp + RECOVERY_DELAY` and emits `RecoveryRequested` with the first 512 bytes of the revert data. The call reverts, and does not arm the timer, when the PoolManager is unlocked, when `PositionManager.msgSender()` is nonzero, or when another strategy call holds the reentrancy guard. `migrate()` itself never catches a failure or pays out.
+- **Step 2, `recover(initializer)`**: allowed once `block.timestamp >= recoveryTimestamp`, recipient only. It sweeps any raised currency from the initializer and transfers that currency plus the reserved LP tokens (`reservedTokenAmountForLP`) to `recipient`, then emits `FundsRecovered`. It does not retry migration or test whether `migrate()` would succeed.
+- **`migrate()` stays open during and after the delay.** Anyone can still migrate until either `migrate()` or `recover()` consumes the initializer's pool-id reservation. The first call to consume it wins, and the other call then reverts with `InitializerNotRegistered`.
+- **A started timer does not mean migration is impossible.** The recipient chooses the gas for the attempt inside `requestRecovery()`, and an attempt that runs out of gas starts the timer like any other failure. The emitted `reason` is informational only. There is no on-chain gas floor, because any fixed number would encode current gas prices and this contract has no owner to update one. Bidders are protected only while someone can still call `migrate()` before `recover()` runs.
+- **The creator controls migration liveness.** A token or hook that always reverts blocks every `migrate()` call. The recipient then recovers the LP share of the raise and the reserved LP tokens, and bidders get no pool. Vet the token and hook of a launch before you show it to bidders as safe.
+- **Governance controls the protocol fee controller.** `migrate()` calls the PoolManager's `protocolFeeController` with all remaining gas. A controller that uses all its gas or returns a large payload blocks every migration while it is set.
+- **Migrate at `migrationBlock`.** Call `migrate()` as soon as it opens, and watch `RecoveryRequested` for launches that haven't migrated. Don't use `requestRecovery()` to migrate: both of its outcomes succeed, so a gas estimate can land on the one that starts the timer. Tell outcomes apart by their logs (`Migrated` or `RecoveryRequested`). Before calling `recover()`, simulate `migrate()` with a generous limit and migrate instead if it succeeds. Re-estimate gas after the Glamsterdam fork (EIP-8037/8038); migrations that need more than 2^24 gas in total require a transaction gas limit above 2^24.
 - **Post-recovery liquidity is manual.** Recovery only returns the assets; it does not create a v4 position. Any desired liquidity must be created manually by the token creator, recipient, or another operator outside the strategy migration flow, subject to the selected pool and hook permissions.
+- **Force-sent native currency.** Native ETH to `recipient` is force-sent. The first try uses a fixed stipend for `receive()`; if that writes a new storage slot under Glamsterdam prices, the stipend can be too small and the ETH is delivered via `SELFDESTRUCT` instead, so `receive()` never runs.
 
 ## Example
 
@@ -168,6 +175,24 @@ Because multiple contracts may be created as part of the initial call to `Liquid
 
 ## Deployments
 The canonical deployments for each contract are in the [Deployment Addresses](../README.md#deployment-addresses) section of the README.
+
+## Migrating from LBPStrategy v3.3.0
+
+`LBPStrategy` v3.3.0 is deprecated. Use v4.0.0 for all new LBP launches. The v4.0.0 addresses are in the [README](../README.md#lbpstrategy), and the full list of changes is in the [v4.0.0 changelog](../CHANGELOG.md#400).
+
+Do these steps before you register a new launch:
+
+1. Change the strategy address to the v4.0.0 address for the chain. The address is different on each chain, and it is different from the v3.3.0 address.
+2. Set `MigratorParameters.recipient` to an address that can call `requestRecovery` and `recover`. The struct encoding does not change, but a recipient that only receives funds cannot recover a launch that fails to migrate. See [LBPStrategy fund recovery](#lbpstrategy-fund-recovery).
+3. If the launch uses a custom hook, deploy a new hook with `authorized` set to the v4.0.0 strategy. An `InitializerHook` accepts only the strategy that it was deployed with.
+4. Update the `LBPStrategy` ABI:
+    - Remove `tryMigrate`, `MigrationFailed`, and `OnlySelfCall`.
+    - Use the new `FundsRecovered(ILBPInitializer indexed initializer, address indexed recipient, uint256 currencyAmount, uint256 tokenAmount)` signature. Its topic hash is different from v3.3.0.
+    - Add `requestRecovery`, `recover`, `RECOVERY_DELAY`, `recoveryTimestamps`, `RecoveryRequested`, and the errors `RecoveryNotYetAllowed`, `OnlyRecipient`, `RecoveryAlreadyRequested`, and `PositionManagerLocked`.
+5. Update indexers and frontends. A v4.0.0 launch ends with `Migrated` or `FundsRecovered`. `RecoveryRequested` only starts the recovery window. Do not wait for `MigrationFailed`.
+6. Update recovery tooling. On v4.0.0, `migrate` does not recover funds. The recipient calls `requestRecovery`, waits `RECOVERY_DELAY` (1 day), and then calls `recover`.
+
+Launches that are already registered on v3.3.0 stay on v3.3.0 and complete with v3.3.0 behavior. Keep the v3.3.0 ABI to read their events. Do not register new launches on v3.3.0.
 
 ## Legacy deployments (deprecated)
 

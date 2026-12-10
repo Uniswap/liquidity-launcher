@@ -1,0 +1,30 @@
+RecoverTest
+├── when initializer is unregistered (migrationBlock is 0)
+│   └── it reverts with {InitializerNotRegistered}
+├── when caller is not the recipient
+│   └── it reverts with {OnlyRecipient}
+├── when recovery was not requested
+│   └── it reverts with {RecoveryNotYetAllowed}
+├── when block.timestamp is LT recoveryTimestamp
+│   └── it reverts with {RecoveryNotYetAllowed}
+└── when block.timestamp is GTE recoveryTimestamp
+    ├── when initializer was already migrated
+    │   └── it reverts with {InitializerNotRegistered}
+    ├── when initializer was already recovered
+    │   └── it reverts with {InitializerNotRegistered}
+    └── when the reservation is held
+        ├── it consumes the reservation
+        ├── it sweeps the raised currency from the initializer to recipient
+        ├── it transfers reservedTokenAmountForLP to recipient
+        ├── it emits {FundsRecovered}
+        ├── when sweepCurrency reenters recover or migrate
+        │   ├── it reverts the reentrant call with {Reentrancy}
+        │   └── it completes the recovery
+        ├── when the currency is ERC20
+        │   └── it transfers the ERC20 currency to recipient
+        ├── when the recipient rejects ETH
+        │   └── it still delivers the native currency
+        ├── when the strategy already holds currency
+        │   └── it forwards only the amount swept from the initializer
+        └── when the initializer holds no currency
+            └── it transfers only reservedTokenAmountForLP

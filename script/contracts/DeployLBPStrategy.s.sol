@@ -14,6 +14,10 @@ import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 /// @title DeployLBPStrategyScript
 /// @notice Deploys the LBPStrategy singleton
 contract DeployLBPStrategyScript is Script, Parameters {
+    function run() public returns (address) {
+        return run(INITIALIZER_FACTORY);
+    }
+
     function run(IDistributorFactory initializerFactory) public returns (address) {
         DeployParameters memory params = getParameters(block.chainid);
 
@@ -48,12 +52,13 @@ contract DeployLBPStrategyScript is Script, Parameters {
             return expectedAddress;
         }
 
+        // Call the CREATE2 deployer directly. On OP Stack chains, forge does not send `new{salt: ...}` through it.
         vm.broadcast();
-        LBPStrategy lbpStrategy =
-            new LBPStrategy{salt: salt}(params.positionManager, params.poolManager, initializerFactory);
+        (bool success,) = DEFAULT_CREATE2_DEPLOYER.call(abi.encodePacked(salt, bytecode));
+        require(success, "LBPStrategy deployment failed");
 
-        console.log("LBPStrategy deployed to:", address(lbpStrategy));
-        require(address(lbpStrategy).code.length > 0, "LBPStrategy deployment failed");
-        return address(lbpStrategy);
+        console.log("LBPStrategy deployed to:", expectedAddress);
+        require(expectedAddress.code.length > 0, "LBPStrategy deployment failed");
+        return expectedAddress;
     }
 }

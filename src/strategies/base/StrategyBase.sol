@@ -20,12 +20,16 @@ abstract contract StrategyBase {
 
     /// @notice Triggers a fee update for a single initialized pool
     /// @dev The IV4FeeAdapter silently skips uninitialized pools so this must be called after initialization
+    /// @dev Trusts the PoolManager's protocol fee controller. Forwards all available gas and copies all return data,
+    ///      so a controller that uses all its gas or returns a large payload reverts the caller.
     /// @return success true if the fee update was successful. Implementing contracts can choose to revert on failure.
     /// @return data any return data from the fee controller
     function _handleFeeUpdate(PoolKey memory key) internal returns (bool success, bytes memory data) {
         address feeController = poolManager.protocolFeeController();
         // Skip if the fee controller is not set
         if (feeController == address(0)) return (false, "");
+        // Best-effort: a revert in the fee controller is ignored. Starving this call cannot skip the fee update
+        // without also reverting the rest of migrate(), because EIP-150 leaves only 1/64.
         (success, data) = feeController.call(abi.encodeWithSelector(_TRIGGER_FEE_UPDATE_SELECTOR, key));
     }
 }

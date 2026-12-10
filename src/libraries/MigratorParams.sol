@@ -23,7 +23,7 @@ struct MigratorParameters {
     address currency; // auction currency; must match `initializer.currency()` at registration
     uint64 migrationBlock; // block number when the migration can begin
     uint128 reservedTokenAmountForLP; // amount of the token reserved for LP creation
-    address recipient; // the address that will receive unused currency and unused LP supply after migration
+    address recipient; // receives unused currency and unused LP supply after migration. MUST be able to call requestRecovery and recover
     address positionRecipient; // default recipient of minted LP positions; used for the full-range fallback and any position without an overridePositionRecipient
     PoolParameters poolParameters;
     bytes positionDefinitions; // abi-encoded PositionDefinition[] describing the weighted LP plan
@@ -107,7 +107,7 @@ library MigratorParams {
             revert InvalidDynamicFeeHook();
         }
         // recipient validation (cannot be zero address). This is the recipient of unallocated
-        // currency/token dust after migration.
+        // currency/token dust after migration. Registration does not check that it can call requestRecovery/recover.
         if (p.recipient == address(0)) {
             revert ILBPStrategy.InvalidRecipient();
         }

@@ -14,6 +14,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {MockV4FeeAdapter} from "test/mocks/MockV4FeeAdapter.sol";
 
@@ -21,6 +22,9 @@ import {MockV4FeeAdapter} from "test/mocks/MockV4FeeAdapter.sol";
 /// @notice BTT tests for LBPStrategy.migrate validation
 ///
 /// migrate
+/// ├── when the PositionManager locker is set
+/// │   ├── it reverts with PositionManagerLocked
+/// │   └── it leaves the reservation untouched
 /// ├── when initializer is unregistered (migrationBlock == 0)
 /// │   └── it reverts with InitializerNotRegistered(initializer)
 /// ├── when initializer was already migrated (registeredPoolIds cleared, migrationBlock != 0)
@@ -30,8 +34,8 @@ import {MockV4FeeAdapter} from "test/mocks/MockV4FeeAdapter.sol";
 /// │   └── it reverts with MigrationNotYetAllowed
 /// └── when block.number >= migrationBlock
 ///     ├── when currencySwept != currencyRaised
-///     │   ├── it recovers the initializer funds to leftoverRecipient
-///     │   └── it emits TokensSwept
+///     │   ├── it reverts with CurrencyRaisedMismatch
+///     │   └── it leaves funds and the reservation untouched
 ///     └── when currencySwept == currencyRaised
 ///         ├── it calls sweepCurrency on initializer
 ///         ├── it sweeps leftover currency to recipient
@@ -50,6 +54,23 @@ import {MockV4FeeAdapter} from "test/mocks/MockV4FeeAdapter.sol";
 contract ValidateMigrationTest is LBPStrategyTestBase {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
+
+    function test_WhenPositionManagerLockerIsSet(MigrationFuzzParams memory p) public {
+        (MockLBPInitializer initializer,) = _setupForMigration(p);
+        vm.mockCall(
+            address(POSITION_MANAGER),
+            abi.encodeWithSelector(IMsgSender.msgSender.selector),
+            abi.encode(address(0xBEEF))
+        );
+
+        // it reverts with {PositionManagerLocked}
+        vm.expectRevert(ILBPStrategy.PositionManagerLocked.selector);
+        strategy.migrate(ILBPInitializer(address(initializer)));
+
+        // it leaves the reservation untouched
+        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(initializer));
+        assertEq(strategy.recoveryTimestamps(ILBPInitializer(address(initializer))), 0);
+    }
 
     function test_WhenInitializerIsInitializerNotRegistered(uint64 _currentBlock, uint128 _tokensSold) public {
         // it reverts with {InitializerNotRegistered}
@@ -132,13 +153,13 @@ contract ValidateMigrationTest is LBPStrategyTestBase {
         public
         whenBlockIsGTEMigrationBlock
     {
-        // it recovers the initializer funds to leftoverRecipient
+        // it reverts with CurrencyRaisedMismatch
         (MockLBPInitializer initializer, MockERC20 token) = _setupForMigration(p);
         MigratorParameters memory mp = strategy.initializers(ILBPInitializer(address(initializer)));
 
         // After _setupForMigration, p.currencyRaised is bounded and both the initializer's
         // ETH balance and reported currencyRaised equal it. Force a mismatch by overriding
-        // the initializer's balance. The failed migration should fall back to recovery.
+        // the initializer's balance. The failed attempt must revert rather than recover.
         uint256 claimed = p.currencyRaised;
         actualAmount = bound(actualAmount, 0, uint256(uint128(type(int128).max)));
         vm.assume(actualAmount != claimed);
@@ -149,24 +170,15 @@ contract ValidateMigrationTest is LBPStrategyTestBase {
         uint256 recipientTokenBefore = token.balanceOf(mp.recipient);
         uint256 strategyTokenBefore = token.balanceOf(address(strategy));
 
-        vm.expectEmit(true, false, false, true, address(strategy));
-        emit ILBPStrategy.TokensSwept(mp.recipient, mp.reservedTokenAmountForLP);
-        vm.expectEmit(true, true, false, true, address(strategy));
-        emit ILBPStrategy.FundsRecovered(
-            ILBPInitializer(address(initializer)), mp.recipient, mp.reservedTokenAmountForLP
-        );
-        vm.expectEmit(true, false, false, true, address(strategy));
-        emit ILBPStrategy.MigrationFailed(
-            ILBPInitializer(address(initializer)),
-            abi.encodeWithSelector(ILBPStrategy.CurrencyRaisedMismatch.selector, actualAmount, claimed)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ILBPStrategy.CurrencyRaisedMismatch.selector, actualAmount, claimed));
         strategy.migrate(ILBPInitializer(address(initializer)));
 
-        assertEq(mp.recipient.balance, recipientCurrencyBefore + actualAmount);
-        assertEq(token.balanceOf(mp.recipient), recipientTokenBefore + mp.reservedTokenAmountForLP);
-        assertEq(token.balanceOf(address(strategy)), strategyTokenBefore - mp.reservedTokenAmountForLP);
-        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(0));
-        assertEq(address(initializer).balance, 0);
+        // it leaves funds and the reservation untouched
+        assertEq(mp.recipient.balance, recipientCurrencyBefore);
+        assertEq(token.balanceOf(mp.recipient), recipientTokenBefore);
+        assertEq(token.balanceOf(address(strategy)), strategyTokenBefore);
+        assertEq(_registeredFor(ILBPInitializer(address(initializer))), address(initializer));
+        assertEq(address(initializer).balance, actualAmount);
     }
 
     function test_CallsSweepOnInitializer(MigrationFuzzParams memory p) public whenBlockIsGTEMigrationBlock {

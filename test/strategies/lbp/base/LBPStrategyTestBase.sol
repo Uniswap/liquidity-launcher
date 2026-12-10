@@ -42,7 +42,6 @@ abstract contract LBPStrategyTestBase is Test {
     // Canonical v4 deployment addresses
     IPoolManager constant POOL_MANAGER = IPoolManager(0x000000000004444c5dc75cB358380D2e3dE08A90);
     IPositionManager constant POSITION_MANAGER = IPositionManager(0xbD216513d74C8cf14cf4747E6AaA6420FF64ee9e);
-
     LBPStrategy strategy;
     MockInitializerFactory factory;
 
@@ -50,6 +49,10 @@ abstract contract LBPStrategyTestBase is Test {
     address recipient = makeAddr("recipient");
     address tokensRecipient = makeAddr("tokensRecipient");
     address positionRecipient = makeAddr("positionRecipient");
+
+    bytes internal constant POSM_REVERT = "POSITION_MANAGER_REVERT";
+    /// @dev Must be equal to the private LBPStrategy.MAX_RECOVERY_REASON_LENGTH
+    uint256 internal constant MAX_REASON_LENGTH = 512;
 
     /// @notice Raw fuzz inputs for LP allocation bracket generation — pass this as a fuzz parameter
     struct BracketFuzzParams {
@@ -435,5 +438,23 @@ abstract contract LBPStrategyTestBase is Test {
     /// (address(0) once consumed by migrate). Replaces the removed `reserves` accessor in assertions.
     function _registeredFor(ILBPInitializer initializer) internal view returns (address) {
         return strategy.registeredPoolIds(_poolIdFor(initializer));
+    }
+
+    function _mockPosmRevert() internal {
+        vm.mockCallRevert(
+            address(POSITION_MANAGER), abi.encodeWithSelector(IPositionManager.modifyLiquidities.selector), POSM_REVERT
+        );
+    }
+
+    /// @notice Makes PositionManager.modifyLiquidities revert, then calls requestRecovery as the recipient.
+    /// Returns the recovery timestamp.
+    function _armRecovery(MockLBPInitializer initializer, MigratorParameters memory mp)
+        internal
+        returns (uint256 recoveryTimestamp)
+    {
+        _mockPosmRevert();
+        vm.prank(mp.recipient);
+        strategy.requestRecovery(ILBPInitializer(address(initializer)));
+        recoveryTimestamp = strategy.recoveryTimestamps(ILBPInitializer(address(initializer)));
     }
 }
