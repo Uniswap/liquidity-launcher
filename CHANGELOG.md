@@ -71,6 +71,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PositionFeesForwarder` (superseded by `FeeSplitter`) [#192](https://github.com/Uniswap/token-launcher/pull/192)
 - `BuybackAndBurnPositionRecipient` (superseded by `BuybackAndBurnClaimRecipient`) [#196](https://github.com/Uniswap/token-launcher/pull/196)
 
+## [3.1.0]
+
+### Changed
+- `InitializerHook` is a concrete contract, so it can be deployed without a subclass [#181](https://github.com/Uniswap/token-launcher/pull/181)
+- Bumped `blocknumberish` to v1.1.0 to support Arbitrum Orbit chains [#183](https://github.com/Uniswap/token-launcher/pull/183)
+
+### Added
+- `LBPStrategy` deployments on Arbitrum, Avalanche, X Layer, and Robinhood Chain, and `InitializerHook` deployments [#178](https://github.com/Uniswap/token-launcher/pull/178), [#179](https://github.com/Uniswap/token-launcher/pull/179), [#180](https://github.com/Uniswap/token-launcher/pull/180), [#182](https://github.com/Uniswap/token-launcher/pull/182)
+
 ## [3.0.0]
 Token Launcher v3.0.0 is a major release with breaking changes. It is not backwards compatible with v2.0.0.
 
